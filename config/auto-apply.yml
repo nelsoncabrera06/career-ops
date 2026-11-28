@@ -1,0 +1,40 @@
+# config/auto-apply.yml — user layer. Policy for the auto-apply orchestrator.
+#
+# The pact (2026-11-28): the tool works for you — scan, evaluate, tailor, open
+# the form, fill it from your answers bank — and NOTHING is sent without your
+# one click in the queue. Full-auto is a per-portal opt-in that arrives later
+# (Fase 3) and is off by default: an empty `portals.auto` list means every
+# single submission waits for you.
+#
+# Hand edits are valid. The web UI reads this every cycle.
+
+version: 1
+
+# "queue" = prepare everything eligible, wait for your click (the default).
+# "off"   = the orchestrator does nothing; scans stay manual too.
+mode: queue
+
+# Daily regulator. Default moderate (the pact: 10-15), adjustable — 30 is
+# fine; the orchestrator never prepares more than the remaining budget.
+daily_cap: 12
+
+# Only postings scored at or above this are worth preparing. 4.0 is the
+# project's own line: below it, applications are discouraged — the queue
+# stays clean on purpose. Lower it if you want volume.
+prepare_min_score: 4.0
+
+# Per-portal caps, checked BEFORE the global one. LinkedIn Easy Apply is the
+# pact's hard ceiling: 5/day, however much global room is left.
+portal_caps:
+  linkedin: 5
+
+# ── Fase 3 (NOT read yet — reserved) ─────────────────────────────────────
+# A portal listed here may submit without the approval click when its score
+# clears min_score. Empty = every submission needs your click.
+# portals:
+#   auto:
+#     - portal: greenhouse
+#       min_score: 4.5
+
+# When the morning cycle runs, local time. The scheduler reads this.
+schedule: "07:30"

@@ -12,6 +12,7 @@ These files contain your personal data, customizations, and work product. Update
 | `.career-ops-web/cv-studio/*.json` | Your CV Studio edits to a tailored CV, one file per report number (gitignored); only the CV Studio API writes these files |
 | `cv.md` | Your CV in markdown |
 | `config/profile.yml` | Your identity, targets, comp range |
+| `config/auto-apply.yml` | Your auto-apply policy (user layer): mode, `daily_cap`, `prepare_min_score`, per-portal caps (`linkedin: 5`). Read by the orchestrator every cycle; hand edits are valid. An empty `portals.auto` list means every submission waits for your click |
 | `config/cv-facts.json` | Your CV fact-check allowlist and forbidden phrases |
 | `config/benchmarks.yml` | Your market calibration benchmark overrides (optional; copy `templates/benchmarks.yml` here and edit — read by `funnel-velocity.mjs`) |
 | `config/local-paths.txt` | Files *this clone* owns that upstream does not ship — one repo-relative path per line (optional; copy `config/local-paths.example.txt` here and edit). See [Fork-local paths](#fork-local-paths) below |
@@ -39,6 +40,7 @@ These files contain your personal data, customizations, and work product. Update
 | `data/applications.db` | Derived query index over `applications.md` (SQLite, rebuilt by `node tracker.mjs sync` — safe to delete) |
 | `data/pipeline.md` | Your URL inbox |
 | `data/answers-bank.md` | Your cross-application answer store — questions a form asked once, answered by you, reused forever (written by `answers-bank.mjs`, the extension answers route and `--import-reports`; `user-stated` entries are never clobbered by derived ones; sensitive entries always surface for your tick) |
+| `data/auto-queue.json` | The auto-apply queue: which postings are queued for preparation, the exact prepared payload per entry (answers, bank stats, screenshot path), needs-you/failed reasons, and send history (stage: queued → preparing → prepared → needs-you/failed → sent/discarded). Written only by the web app's auto routes; the daily .bak beside it is the recovery path |
 | `data/scan-history.tsv` | Your scan history: one tab-separated row per posting the scanners have seen. Columns are append-only — a new column goes at the end and existing ones never move — so older rows may have fewer columns, and a missing cell reads as empty. The column order is declared in `lib/scan-history-columns.mjs`; what each column holds is in the Scan History table of `modes/scan.md`. A cell that would run as a spreadsheet formula is stored with one extra leading `'`; `parseScanHistoryLine` removes it. |
 | `data/scan-runs.tsv` | Your per-run scan counters (appended by `scan.mjs`, read by `stats.mjs`) |
 | `data/scheduled-jobs.json` | Your local scheduled-scan definitions, queue, and bounded run history (written by the web UI and `web/scripts/scheduled-jobs-runner.mjs`) |

@@ -139,6 +139,42 @@ que los ATS ya detectan y auto-rechazan:
 - CAPTCHA / anti-bot → handoff humano (la ventana a pantalla para vos),
   nunca evasión.
 
+**Fase 2 (construida — la cola de aprobación):**
+
+- **`config/auto-apply.yml`** (user layer) — la política: `mode: queue` (off = nada
+  corre), `daily_cap: 12` (regulable), `prepare_min_score: 4.0`,
+  `portal_caps: {linkedin: 5}`, `schedule: "07:30"`.
+- **`web/src/lib/auto/plan.mjs`** — el núcleo de decisiones puro, con tests
+  (16): qué fila merece prepararse (solo `Evaluated` + score ≥ threshold +
+  presupuesto restante + cap por portal), qué se retiene y por qué, qué se
+  ignora y por qué.
+- **`web/src/lib/auto/queue.mjs`** — la cola persistente
+  (`data/auto-queue.json`, con .bak diario): entradas con su payload exacto
+  (respuestas + stats del banco + screenshot + issues), stages
+  queued → preparing → prepared / needs-you / failed → sent / discarded.
+  Clasificación de portales anti-spoof (LinkedIn, ATS four, Navent).
+- **Rutas `/api/auto/*`** — `queue` (GET/PATCH pausa — el botón rojo),
+  `queue/build` (plan + entradas, con razones de held/skipped, blacklist
+  respetada), `queue/discard`, `prepare` (NDJSON: abrir form → banco →
+  planner residual → llenar → verificar → screenshot → cerrar;
+  CAPTCHA/login → `handoffSession`, la ventana a pantalla para vos),
+  `shot` (sirve el screenshot de revisión).
+- **Página `/auto`** (nav "Auto") — presupuesto visible, construir/preparar,
+  pausa global, y la superficie de revisión: payload campo por campo con
+  etiqueta banco/planner/revisar + screenshot.
+- **`web/src/lib/apply/draft-with-bank.ts`** — el ÚNICO flujo
+  banco→planner→merge, compartido por la extensión y el orquestador
+  (regla 1 de web/AGENTS.md: orquestar, nunca reimplementar).
+- **`web/scripts/auto-cycle.mjs` + `install-auto-schedule.sh`** — el driver
+  no atendido: mismos endpoints que la página (un solo code path), launchd
+  diario leyendo tu `schedule` de la config.
+- **Lo que todavía NO existe (Fase 2c):** el click de "Enviar". El botón se
+  ve deshabilitado a propósito. Cuando llegue: reabrir + rellenar desde el
+  banco + submit determinista + detección de confirmación +
+  `/api/status` Applied (que siembra el follow-up solo). Fase 3 después:
+  opt-in por portal + score en `portals.auto` (hoy vacío = todo requiere
+  tu click).
+
 **Riesgos asumidos:** los ToS de cada portal son tuyos que leer; LinkedIn es el
 más agresivo con cuentas automatizadas (por eso el discovery va por las alertas
 de email → `linkedin-watch.mjs`, contacto bot cero). El diseño con gates existe

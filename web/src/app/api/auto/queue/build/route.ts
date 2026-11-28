@@ -1,0 +1,81 @@
+import { NextResponse } from "next/server";
+import { careerOpsRoot, readApplications } from "@/lib/career-ops";
+import { planQueue } from "@/lib/auto/plan.mjs";
+import {
+  readAutoConfig, readQueue, addEntries, budgetCounters, activeUrls,
+  portalOfUrl, readBlacklist, blacklisted, parseScoreCell, localToday,
+} from "@/lib/auto/queue.mjs";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+// Build the queue: decide which tracked postings deserve preparation, and
+// record them. Pure policy — openSession/fillSession never run here — so
+// this endpoint is cheap, idempotent (URLs already active are skipped) and
+// safe to call as often as the user likes.
+//
+// The plan is the pact, executable: Evaluated rows above the threshold,
+// within the remaining daily budget, under the per-portal caps (LinkedIn
+// 5/day), minus the blacklist, minus whatever is already queued. Every row
+// NOT prepared gets a reason — held (policy says not now) or skipped (policy
+// says not ever) — because a queue that silently drops candidates is a queue
+// the user cannot trust.
+export async function POST() {
+  const root = careerOpsRoot();
+  const cfg = readAutoConfig(root);
+  if (!cfg.ok) return NextResponse.json({ ok: false, error: cfg.error }, { status: 400 });
+  if (cfg.config.mode === "off") {
+    return NextResponse.json({
+      ok: true, added: [], held: [], skipped: [], budget: null, mode: "off",
+      note: "auto-apply is off (config/auto-apply.yml mode: off)",
+    });
+  }
+
+  const queue = readQueue(root);
+  const counters = budgetCounters(queue, localToday());
+  const blacklist = readBlacklist(root);
+
+  // Tracker rows → plan rows. The score cell is the raw "4.2/5" string; N/A
+  // and — parse to null, which planQueue holds as "not scored yet".
+  const allRows = readApplications()
+    .filter((a) => (a.url ?? "").trim())
+    .map((a) => ({
+      n: a.n,
+      company: a.company,
+      role: a.role,
+      url: String(a.url),
+      status: String(a.status ?? ""),
+      score: parseScoreCell(a.score),
+      portal: portalOfUrl(a.url),
+    }));
+
+  const blocked = allRows.filter((r) => blacklisted(r.company, blacklist));
+  const allowed = allRows.filter((r) => !blacklisted(r.company, blacklist));
+
+  const plan = planQueue({
+    rows: allowed,
+    config: cfg.config,
+    counters,
+    queueUrls: activeUrls(queue),
+  });
+
+  const { added } = await addEntries(
+    root,
+    plan.prepare.map((r) => ({
+      company: r.company, role: r.role, url: r.url,
+      portal: r.portal ?? null, rowN: r.n, score: r.score,
+    })),
+  );
+
+  return NextResponse.json({
+    ok: true,
+    mode: "queue",
+    added,
+    held: plan.held,
+    skipped: [
+      ...plan.skipped,
+      ...blocked.map((row) => ({ row, reason: "company is in data/blacklist.md" })),
+    ],
+    budget: plan.budget,
+  });
+}
