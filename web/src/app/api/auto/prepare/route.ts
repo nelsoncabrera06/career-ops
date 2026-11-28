@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { careerOpsRoot, readApplications } from "@/lib/career-ops";
+import { cellUrl } from "@/lib/job-pipeline-link.mjs";
 import { draftWithBank } from "@/lib/apply/draft-with-bank";
 import { openSession, getSession, fillSession, closeSession, handoffSession } from "@/lib/apply/session";
 import { resolveTailoredCv } from "@/lib/apply/cv";
@@ -53,7 +54,7 @@ type QueueEntry = {
 const BLOCK_HANDOFF = new Set(["bot-challenge", "login-wall", "auth-required", "bot-block", "captcha"]);
 
 export async function POST(req: Request) {
-  let body: { id?: unknown };
+  let body: { id?: unknown; cliId?: unknown };
   try {
     body = await req.json();
   } catch {
@@ -61,6 +62,10 @@ export async function POST(req: Request) {
   }
   const id = typeof body.id === "string" ? body.id : "";
   if (!id) return Response.json({ error: "id is required" }, { status: 400 });
+  // The CLI the caller's Config chose. Passed explicitly (the /api/run pattern)
+  // so drafting uses the pinned model; the detection default can pick an
+  // unpinned CLI and get refused by the model policy.
+  const cliId = typeof body.cliId === "string" ? body.cliId : "";
 
   const root = careerOpsRoot();
   const cfg = readAutoConfig(root);
@@ -74,6 +79,18 @@ export async function POST(req: Request) {
   if (!entry) return Response.json({ error: `no queue entry '${id}'` }, { status: 404 });
   if (entry.stage !== "queued" && entry.stage !== "failed") {
     return Response.json({ error: `entry is ${entry.stage}, not queued` }, { status: 409 });
+  }
+
+  // Defense in depth: entries are created with a cleaned URL, but the queue
+  // file is user-layer and hand-editable — refuse garbage BEFORE launching a
+  // browser at it (a markdown cell as a URL is exactly how that happened once).
+  const url = cellUrl(entry.url).trim();
+  if (!/^https?:\/\//i.test(url)) {
+    await updateEntry(root, id, {
+      stage: "failed",
+      error: `the entry's URL is not usable: ${entry.url.slice(0, 80)}`,
+    });
+    return Response.json({ error: `the entry's URL is not usable (see the entry's error)` }, { status: 400 });
   }
 
   // The tracker is the present; the queue entry is a snapshot. If the row
@@ -144,7 +161,7 @@ export async function POST(req: Request) {
       let opened: Awaited<ReturnType<typeof openSession>>;
       try {
         log(`Opening ${entry.company} · ${entry.role}`);
-        opened = await openSession(entry.url);
+        opened = await openSession(url);
       } catch (err) {
         const m = (err as Error).message || "could not open the page";
         await fail(m, { stage: "failed" });
@@ -179,11 +196,27 @@ export async function POST(req: Request) {
         return;
       }
 
+      // Unreadable labels: some SPA forms render every label as a zero-width
+      // space (FullStack Connect does). A form whose questions the extractor
+      // cannot read is not something the planner may draft blind or the queue
+      // may present as reviewable — the honest verdict is needs-you.
+      const unreadable = (l: string) => l.replace(/[\u200B-\u200D\uFEFF]/g, "").trim().length < 2;
+      const unreadableCount = opened.fields.filter((f) => unreadable(String(f.label ?? ""))).length;
+      if (unreadableCount > opened.fields.length / 2) {
+        await closeSession(opened.id).catch(() => {});
+        await fail(
+          `The form's field labels are unreadable (${unreadableCount}/${opened.fields.length} invisible) — the planner would draft blind. Use the assisted flow (your extension) for this one.`,
+          { stage: "needs-you", blocked: "form-labels-unreadable" },
+        );
+        return;
+      }
+
       // ── 2. answers: bank first, planner for the residual ─────────────
       const draft = await draftWithBank({
         fields: opened.fields,
         title: opened.title,
-        url: entry.url,
+        url,
+        cliId,
         log,
         onEvent: (e) => emit(e),
       });

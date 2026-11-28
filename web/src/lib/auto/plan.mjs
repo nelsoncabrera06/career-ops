@@ -23,7 +23,10 @@
 export const DEFAULT_AUTO_CONFIG = Object.freeze({
   mode: "queue",
   daily_cap: 12,
-  prepare_min_score: 4.0,
+  // The owner's line (2026-11-28): upstream's 4.0 "discouraged below" felt
+  // too strict for this fork's volume. The explicit config file is what
+  // governs; this default is the missing-file fallback and follows it.
+  prepare_min_score: 3.0,
   portal_caps: Object.freeze({ linkedin: 5 }),
 });
 

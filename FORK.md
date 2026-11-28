@@ -142,7 +142,9 @@ que los ATS ya detectan y auto-rechazan:
 **Fase 2 (construida — la cola de aprobación):**
 
 - **`config/auto-apply.yml`** (user layer) — la política: `mode: queue` (off = nada
-  corre), `daily_cap: 12` (regulable), `prepare_min_score: 4.0`,
+  corre), `daily_cap: 12` (regulable), `prepare_min_score: 3.0`
+  (línea del dueño, 2026-11-28: el 4.0 de upstream le resultó demasiado
+  estricto; el archivo explícito manda, el default del motor lo acompaña),
   `portal_caps: {linkedin: 5}`, `schedule: "07:30"`.
 - **`web/src/lib/auto/plan.mjs`** — el núcleo de decisiones puro, con tests
   (16): qué fila merece prepararse (solo `Evaluated` + score ≥ threshold +

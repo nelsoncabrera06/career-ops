@@ -18,10 +18,11 @@ mode: queue
 # fine; the orchestrator never prepares more than the remaining budget.
 daily_cap: 12
 
-# Only postings scored at or above this are worth preparing. 4.0 is the
-# project's own line: below it, applications are discouraged — the queue
-# stays clean on purpose. Lower it if you want volume.
-prepare_min_score: 4.0
+# Only postings scored at or above this are worth preparing. 3.0 is the
+# owner's line (set 2026-11-28; upstream's "discouraged below 4.0" felt too
+# strict for this fork's volume). Lower it if you want volume, raise it if
+# the queue fills with uphill applications.
+prepare_min_score: 3.0
 
 # Per-portal caps, checked BEFORE the global one. LinkedIn Easy Apply is the
 # pact's hard ceiling: 5/day, however much global room is left.

@@ -51,10 +51,14 @@ function linkKey(raw) {
  * copy. Bare URL cells (older trackers, hand edits) pass through unchanged,
  * exactly as the core's version does.
  *
+ * Exported since the auto queue's build step also needs it: `Application.url`
+ * carries the RAW cell, and a queue entry that navigates to
+ * `[host](https://…)` is a browser launch at a markdown string.
+ *
  * @param {string} cell
  * @returns {string} The href, or the cell itself when it is already bare.
  */
-function cellUrl(cell) {
+export function cellUrl(cell) {
   const value = String(cell ?? "").trim();
   if (!value) return "";
   for (const link of value.matchAll(/\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g)) {

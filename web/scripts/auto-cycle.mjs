@@ -17,6 +17,10 @@
 //
 // Env:
 //   CO_WEB_BASE   base URL of the local web app (default http://localhost:3000)
+//   CO_CLI_ID     the CLI to draft with (the one your Config page selected,
+//                 e.g. opencode) — the same cliId the /auto page passes.
+//                 Without it the route falls back to the detection default,
+//                 which can pick an unpinned CLI and get refused.
 //
 // Exit codes: 0 ran (even if zero entries prepared), 1 the app is
 // unreachable or refused every step, 2 usage.
@@ -42,7 +46,7 @@ async function main() {
     const res = await fetch(`${BASE}/api/auto/prepare`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id: entry.id }),
+      body: JSON.stringify({ id: entry.id, ...(process.env.CO_CLI_ID ? { cliId: process.env.CO_CLI_ID } : {}) }),
     }).catch(() => null);
     if (!res || !res.ok || !res.body) {
       const err = res ? await res.json().catch(() => ({})) : {};

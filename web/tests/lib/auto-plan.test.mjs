@@ -20,13 +20,13 @@ const counters = () => ({ submittedToday: 0, portalSubmittedToday: {} });
 test("a missing config yields the pact defaults", () => {
   const r = normalizeAutoConfig(undefined);
   assert.equal(r.ok, true);
-  assert.deepEqual(r.config, { mode: "queue", daily_cap: 12, prepare_min_score: 4.0, portal_caps: { linkedin: 5 } });
+  assert.deepEqual(r.config, { mode: "queue", daily_cap: 12, prepare_min_score: 3.0, portal_caps: { linkedin: 5 } });
 });
 
-test("defaults are the pact: 12/day global, 5/day LinkedIn, threshold 4.0", () => {
+test("defaults are the pact: 12/day global, 5/day LinkedIn, threshold 3.0", () => {
   assert.equal(DEFAULT_AUTO_CONFIG.daily_cap, 12);
   assert.equal(DEFAULT_AUTO_CONFIG.portal_caps.linkedin, 5);
-  assert.equal(DEFAULT_AUTO_CONFIG.prepare_min_score, 4.0);
+  assert.equal(DEFAULT_AUTO_CONFIG.prepare_min_score, 3.0);
 });
 
 test("a malformed config is refused, never silently defaulted", () => {
@@ -63,20 +63,20 @@ test("an eligible evaluated row is prepared", () => {
   assert.deepEqual(r.skipped, []);
 });
 
-test("the threshold is inclusive: 4.0 prepares, 3.9 is held", () => {
+test("the threshold is inclusive: 3.0 prepares, 2.9 is held", () => {
   const r = planQueue({
     rows: [
-      row({ score: 4.0 }),
+      row({ score: 3.0 }),
       // distinct URL: the dedup would otherwise collapse this row into the
       // first one before the threshold even runs (one posting, one decision).
-      row({ n: "142", score: 3.9, url: "https://job-boards.greenhouse.io/acme/456" }),
+      row({ n: "142", score: 2.9, url: "https://job-boards.greenhouse.io/acme/456" }),
     ],
     config: {},
     counters: counters(),
   });
   assert.equal(r.prepare.length, 1);
   assert.equal(r.held.length, 1);
-  assert.match(r.held[0].reason, /below the 4 threshold/);
+  assert.match(r.held[0].reason, /below the 3 threshold/);
 });
 
 test("rows already in the queue are skipped, not re-prepared", () => {

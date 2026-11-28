@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { careerOpsRoot, readApplications } from "@/lib/career-ops";
 import { planQueue } from "@/lib/auto/plan.mjs";
+import { cellUrl } from "@/lib/job-pipeline-link.mjs";
 import {
   readAutoConfig, readQueue, addEntries, budgetCounters, activeUrls,
   portalOfUrl, readBlacklist, blacklisted, parseScoreCell, localToday,
@@ -37,13 +38,17 @@ export async function POST() {
 
   // Tracker rows → plan rows. The score cell is the raw "4.2/5" string; N/A
   // and — parse to null, which planQueue holds as "not scored yet".
+  // Application.url carries the RAW markdown cell (`[host](https://…)`),
+  // so every URL passes through cellUrl — the same mirror the jobs page
+  // uses — before it is stored anywhere the browser will navigate to.
   const allRows = readApplications()
-    .filter((a) => (a.url ?? "").trim())
+    .map((a) => ({ ...a, url: cellUrl(String(a.url ?? "")) }))
+    .filter((a) => /^https?:\/\//i.test(a.url))
     .map((a) => ({
       n: a.n,
       company: a.company,
       role: a.role,
-      url: String(a.url),
+      url: a.url,
       status: String(a.status ?? ""),
       score: parseScoreCell(a.score),
       portal: portalOfUrl(a.url),

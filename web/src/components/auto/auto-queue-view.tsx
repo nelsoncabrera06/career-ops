@@ -90,7 +90,24 @@ export function AutoQueueView({ initial }: { initial: QueueData }) {
   const [buildSummary, setBuildSummary] = useState<BuildSummary | null>(null);
   const [building, setBuilding] = useState(false);
   const [running, setRunning] = useState<{ at: number; total: number; current: string; logs: string[] } | null>(null);
+  const [cliId, setCliId] = useState("");
   const stopRef = useRef(false);
+
+  // The CLI the user picked on the Config page — the same key every other AI
+  // surface reads (`career-ops:config`). Passed explicitly to /api/auto/prepare
+  // so drafting uses the pinned model, never the detection default (which
+  // picked an unpinned claude and got refused).
+  useEffect(() => {
+    try {
+      const c = localStorage.getItem("career-ops:config");
+      if (c) {
+        const parsed = JSON.parse(c) as { cliId?: string };
+        if (parsed.cliId) setCliId(parsed.cliId);
+      }
+    } catch {
+      /* ignore */
+    }
+  }, []);
 
   const refresh = useCallback(async () => {
     try {
@@ -152,7 +169,7 @@ export function AutoQueueView({ initial }: { initial: QueueData }) {
       const res = await fetch("/api/auto/prepare", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: entry.id }),
+        body: JSON.stringify({ id: entry.id, cliId }),
       });
       if (!res.ok || !res.body) {
         const err = await res.json().catch(() => ({ error: "prepare failed" }));
