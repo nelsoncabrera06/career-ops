@@ -332,7 +332,7 @@ export function PipelineView({
       {tab === "INBOX" ? (
         /* ── Inbox: the triage surface (Abundance → Triage → Shortlist → Score) ── */
         pendingInbox.length > 0 ? (
-          <InboxTriage inbox={pendingInbox} companyGroups={companyGroups} />
+          <InboxTriage inbox={pendingInbox} companyGroups={companyGroups} applications={applications} />
         ) : (
           <InboxEmpty count={0} filtered={false} />
         )

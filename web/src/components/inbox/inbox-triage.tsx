@@ -3,8 +3,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Undo2 } from "lucide-react";
+import { findPipelineEntry } from "@/lib/job-pipeline-link.mjs";
 import { useJobs } from "@/components/jobs/job-store";
-import type { InboxJob } from "@/lib/career-ops";
+import type { Application, InboxJob } from "@/lib/career-ops";
 import type { AtsSource } from "@/lib/explore";
 import { ATS_SOURCES } from "@/lib/explore";
 import { daysSince, seniorityFromTitle, sourceFromUrl, SENIORITY_ORDER, type Seniority } from "@/lib/inbox";
@@ -24,7 +25,16 @@ const BATCH = 20;
 // Default is a small fresh batch (never the full wall); free facets + Save/Skip narrow
 // it; only "Score shortlist" spends tokens. 🔴 The shell is agnostic to what makes a
 // role relevant — order is freshness with a single documented plug point.
-export function InboxTriage({ inbox, companyGroups = [] }: { inbox: InboxJob[]; companyGroups?: import("@/lib/company-aliases.mjs").CompanyGroup[] }) {
+export function InboxTriage({
+  inbox,
+  applications = [],
+  companyGroups = [],
+}: {
+  inbox: InboxJob[];
+  /** Parsed tracker rows — a tracked posting links to its /pipeline/{n} row. */
+  applications?: Application[];
+  companyGroups?: import("@/lib/company-aliases.mjs").CompanyGroup[];
+}) {
   const router = useRouter();
   const { jobs, startJob } = useJobs();
   // Serialize skip/undo per URL so a fast Undo cannot lose the race to Skip.
@@ -118,6 +128,22 @@ export function InboxTriage({ inbox, companyGroups = [] }: { inbox: InboxJob[]; 
     }
     return m;
   }, [jobs]);
+
+  // Tracked rows: a posting that already has a tracker row has its home at
+  // /pipeline/{n} — the report, the status, the notes — so an inbox row click
+  // leads THERE, not to the external posting the user already read. Resolved
+  // with the same URL-key matcher the jobs page uses (findPipelineEntry): the
+  // link is discovered, never guessed — no tracker row means no internal link
+  // and the original anchor stays.
+  const rowNByUrl = useMemo(() => {
+    const m = new Map<string, string>();
+    if (!applications.length) return m;
+    for (const e of enriched) {
+      const hit = findPipelineEntry(applications, e.job.url);
+      if (hit && hit.n) m.set(e.job.url, String(hit.n));
+    }
+    return m;
+  }, [enriched, applications]);
 
   // facet options — only surface what's actually present in the (non-hidden) data
   const availSources = useMemo(() => {
@@ -323,6 +349,7 @@ export function InboxTriage({ inbox, companyGroups = [] }: { inbox: InboxJob[]; 
               age={e.age}
               aliases={aliasesOf(e.job.company, companyGroups)}
               scored={scoreByUrl.get(e.job.url)}
+              rowN={rowNByUrl.get(e.job.url)}
               selected={selected.has(e.job.url)}
               shortlisted={isShortlisted(e.job.url)}
               onToggleSelect={() => toggleSelect(e.job.url)}

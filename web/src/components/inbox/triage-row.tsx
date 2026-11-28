@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { Bookmark, BookmarkCheck, Check, Loader2, X } from "lucide-react";
+import { Bookmark, BookmarkCheck, Check, ExternalLink, Loader2, X } from "lucide-react";
 import type { InboxJob } from "@/lib/career-ops";
 import type { AtsSource } from "@/lib/explore";
 import { ATS_LABEL } from "@/lib/explore";
@@ -53,6 +53,7 @@ export function TriageRow({
   age,
   aliases = [],
   scored,
+  rowN,
   selected,
   shortlisted,
   onToggleSelect,
@@ -67,6 +68,9 @@ export function TriageRow({
   /** Other brands the same employer posts under (data/company-aliases.json). */
   aliases?: string[];
   scored?: RowScore;
+  /** Tracker row number when this posting already has a tracker row — the
+   *  click target becomes /pipeline/{n} instead of the external posting. */
+  rowN?: string;
   selected: boolean;
   shortlisted: boolean;
   onToggleSelect: () => void;
@@ -98,16 +102,27 @@ export function TriageRow({
       <CompanyLogo name={job.company} size={20} />
 
       <div className="min-w-0 flex-1">
-        <a
-          href={job.url}
-          target="_blank"
-          rel="noopener noreferrer"
-          title="Open the original job posting"
-          className="block truncate text-sm hover:text-brand hover:underline"
-        >
-          <span className="font-medium text-foreground">{job.company}</span>
-          <span className="text-muted"> · {job.role}</span>
-        </a>
+        {rowN ? (
+          <Link
+            href={`/pipeline/${rowN}`}
+            title="Open this job's pipeline row — report, status, notes"
+            className="block truncate text-sm hover:text-brand hover:underline"
+          >
+            <span className="font-medium text-foreground">{job.company}</span>
+            <span className="text-muted"> · {job.role}</span>
+          </Link>
+        ) : (
+          <a
+            href={job.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            title="Open the original job posting"
+            className="block truncate text-sm hover:text-brand hover:underline"
+          >
+            <span className="font-medium text-foreground">{job.company}</span>
+            <span className="text-muted"> · {job.role}</span>
+          </a>
+        )}
         <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-faint">
           {job.location && <span className="truncate">{job.location}</span>}
           {source && <span className="rounded bg-surface-hover px-1 py-px font-medium text-muted">{ATS_LABEL[source]}</span>}
@@ -120,18 +135,44 @@ export function TriageRow({
         </p>
       </div>
 
-      {/* EVALUADA state (right-aligned, visually distinct from raw rows) */}
+      {/* EVALUATED state: badge → the worker run, external link → the original
+          posting, X → remove from the inbox. The row keeps its tracker home at
+          /pipeline/{n} (main link above); removing it here only flips the
+          pipeline.md checkbox — the tracker row stays as the record. */}
       {evaluated ? (
-        <Link href={`/jobs/${scored!.jobId}`} className="flex shrink-0 items-center gap-1.5 text-xs">
-          {scored!.running ? (
-            <>
-              <Loader2 className="size-3.5 animate-spin text-brand" />
-              <span className="text-brand max-sm:hidden">Scoring…</span>
-            </>
-          ) : (
-            <Badge tone={scored!.tone}>{scored!.score}/5</Badge>
-          )}
-        </Link>
+        <div className="flex shrink-0 items-center gap-1">
+          <Link href={`/jobs/${scored!.jobId}`} className="flex shrink-0 items-center gap-1.5 text-xs">
+            {scored!.running ? (
+              <>
+                <Loader2 className="size-3.5 animate-spin text-brand" />
+                <span className="text-brand max-sm:hidden">Scoring…</span>
+              </>
+            ) : (
+              <Badge tone={scored!.tone}>{scored!.score}/5</Badge>
+            )}
+          </Link>
+          <Tip label="Open the original posting">
+            <a
+              href={job.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label={`Open the original posting for ${job.company} ${job.role}`}
+              className="inline-flex items-center justify-center rounded-md p-1 text-faint transition-colors hover:bg-surface-hover hover:text-brand max-sm:min-h-[44px] max-sm:min-w-[44px]"
+            >
+              <ExternalLink className="size-4" />
+            </a>
+          </Tip>
+          <Tip label="Remove from inbox — the tracker row stays">
+            <button
+              type="button"
+              onClick={onSkip}
+              aria-label={`Remove ${job.company} ${job.role} from the inbox`}
+              className="inline-flex items-center justify-center rounded-md p-1 text-faint transition-colors hover:bg-surface-hover hover:text-foreground max-sm:min-h-[44px] max-sm:min-w-[44px]"
+            >
+              <X className="size-4" />
+            </button>
+          </Tip>
+        </div>
       ) : (
         <div className="flex shrink-0 items-center gap-1">
           <Tip label={shortlisted ? "In your shortlist" : "Save to shortlist"}>
