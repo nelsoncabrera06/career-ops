@@ -77,7 +77,10 @@ export async function POST(req: Request) {
 
   const entry = queue.entries.find((e) => (e as QueueEntry).id === id) as QueueEntry | undefined;
   if (!entry) return Response.json({ error: `no queue entry '${id}'` }, { status: 404 });
-  if (entry.stage !== "queued" && entry.stage !== "failed") {
+  // needs-you is retryable: the human fixed the block (logged in, solved the
+  // check) or the extractor got smarter — either way the entry wants another
+  // attempt rather than a manual discard-and-rebuild.
+  if (entry.stage !== "queued" && entry.stage !== "failed" && entry.stage !== "needs-you") {
     return Response.json({ error: `entry is ${entry.stage}, not queued` }, { status: 409 });
   }
 
@@ -275,6 +278,14 @@ export async function POST(req: Request) {
         title: opened.title,
         sessionId: opened.id,
         fieldCount: opened.fields.length,
+        // Full field metadata: the send step re-opens the form and maps the
+        // approved payload by native name/id → label → position, so the
+        // identity keys ride along — without them the send would have to
+        // re-draft, and what gets sent must be what was approved.
+        fields: opened.fields.map((f) => ({
+          id: f.id, type: f.type, label: f.label, required: f.required,
+          options: f.options ?? null, nativeId: f.nativeId ?? null, nativeName: f.nativeName ?? null,
+        })),
         answers: draft.answers,
         bankStats: draft.stats,
         plannerUsed: draft.plannerUsed,

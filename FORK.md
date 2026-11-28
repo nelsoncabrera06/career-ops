@@ -170,12 +170,22 @@ que los ATS ya detectan y auto-rechazan:
 - **`web/scripts/auto-cycle.mjs` + `install-auto-schedule.sh`** — el driver
   no atendido: mismos endpoints que la página (un solo code path), launchd
   diario leyendo tu `schedule` de la config.
-- **Lo que todavía NO existe (Fase 2c):** el click de "Enviar". El botón se
-  ve deshabilitado a propósito. Cuando llegue: reabrir + rellenar desde el
-  banco + submit determinista + detección de confirmación +
-  `/api/status` Applied (que siembra el follow-up solo). Fase 3 después:
-  opt-in por portal + score en `portals.auto` (hoy vacío = todo requiere
-  tu click).
+- **Lo que la Fase 2c agregó (el click de Enviar):** `submitSession` en
+  session.ts — el ÚNICO camino de submit del fork, determinista, nunca
+  decisión del modelo, inalcanzable desde la extensión o el drive loop.
+  `/api/auto/send` reabre el form, mapea el payload APROBADO por identidad
+  (`send-match.mjs`: native name → label legible → posición solo si los
+  conteos coinciden — nunca re-draftea), llena, verifica, clickea submit y
+  **exige confirmación** para marcar `sent` (texto de confirmación o
+  navegación limpia; sin evidencia → `needs-you` con la ventana en pantalla).
+  Ashby nunca auto-envía (quirk documentado). El click es donde el
+  presupuesto se gasta: re-check de daily_cap y portal_caps AHORA. Confirmado
+  → `set-status.mjs --row N Applied` (el escritor canónico, mismo execFile
+  que usa `/api/whats-new/applied`) — y su hook siembra el follow-up solo.
+- **Lo que todavía NO existe:** Fase 3 — el opt-in por portal + score en
+  `portals.auto` (hoy vacío = todo requiere tu click; `/api/auto/send` no lo
+  lee). Después: sesiones con login (browser dedicado, tu nota del
+  Edge/Chrome separados encaja ahí) y Fase 4 — el loop de respuestas.
 
 **Riesgos asumidos:** los ToS de cada portal son tuyos que leer; LinkedIn es el
 más agresivo con cuentas automatizadas (por eso el discovery va por las alertas

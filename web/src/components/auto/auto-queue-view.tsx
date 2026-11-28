@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { AlertTriangle, Bot, Loader2, Pause, Play, RefreshCw, Square, X } from "lucide-react";
+import { AlertTriangle, Bot, Loader2, Pause, Play, RefreshCw, Send, Square, X } from "lucide-react";
 import { cn } from "@/lib/cn";
 
 // The auto queue as a review surface, not a launcher: everything here is the
@@ -90,6 +90,7 @@ export function AutoQueueView({ initial }: { initial: QueueData }) {
   const [buildSummary, setBuildSummary] = useState<BuildSummary | null>(null);
   const [building, setBuilding] = useState(false);
   const [running, setRunning] = useState<{ at: number; total: number; current: string; logs: string[] } | null>(null);
+  const [sending, setSending] = useState<{ id: string; current: string; logs: string[] } | null>(null);
   const [cliId, setCliId] = useState("");
   const stopRef = useRef(false);
 
@@ -223,6 +224,49 @@ export function AutoQueueView({ initial }: { initial: QueueData }) {
     stopRef.current = true;
   };
 
+  /** One NDJSON send run — the approval click. */
+  const sendOne = async (entry: Entry) => {
+    setSending({ id: entry.id, current: `${entry.company} · ${entry.role}`, logs: [] });
+    const onLog = (line: string) =>
+      setSending((s) => (s && s.id === entry.id ? { ...s, logs: [...s.logs.slice(-4), line] } : s));
+    try {
+      const res = await fetch("/api/auto/send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: entry.id }),
+      });
+      if (!res.ok || !res.body) {
+        const err = await res.json().catch(() => ({ error: "send failed" }));
+        onLog(`✖ ${err.error ?? "send failed"}`);
+        return;
+      }
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const lines = buf.split("\n");
+        buf = lines.pop() ?? "";
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          try {
+            const evt = JSON.parse(line) as { t: string; m?: string };
+            if (evt.t === "log" && evt.m) onLog(evt.m);
+          } catch {
+            /* partial line */
+          }
+        }
+      }
+    } catch (err) {
+      onLog(`✖ ${(err as Error).message}`);
+    } finally {
+      setSending(null);
+      await refresh();
+    }
+  };
+
   const byStage = (stage: string) => data.entries.filter((e) => e.stage === stage);
   const active = data.entries.filter((e) => !["sent", "discarded"].includes(e.stage));
   active.sort((a, b) => (STAGE_ORDER[a.stage] ?? 9) - (STAGE_ORDER[b.stage] ?? 9));
@@ -319,6 +363,12 @@ export function AutoQueueView({ initial }: { initial: QueueData }) {
             {running.logs.length > 0 && <span className="ml-2 text-faint">{running.logs[running.logs.length - 1]}</span>}
           </span>
         )}
+        {sending && (
+          <span className="text-xs text-muted">
+            ⏩ {sending.current}
+            {sending.logs.length > 0 && <span className="ml-2 text-faint">{sending.logs[sending.logs.length - 1]}</span>}
+          </span>
+        )}
       </div>
 
       {/* ── build summary ──────────────────────────────────────────── */}
@@ -387,11 +437,13 @@ export function AutoQueueView({ initial }: { initial: QueueData }) {
                   {entry.stage === "prepared" && (
                     <button
                       type="button"
-                      disabled
-                      title="El envío con un click llega en la próxima fase — por ahora revisá y aplicá con la ventana en pantalla."
-                      className="cursor-not-allowed rounded-md bg-brand-soft px-2.5 py-1 text-xs font-medium text-brand/60 max-sm:min-h-[44px]"
+                      onClick={() => void sendOne(entry)}
+                      disabled={sending != null}
+                      title="Enviar esta aplicación con el payload revisado — reabre el form, mapea tus respuestas aprobadas, clickea submit y exige confirmación."
+                      className="inline-flex items-center gap-1.5 rounded-md bg-brand px-2.5 py-1 text-xs font-medium text-brand-foreground transition-colors hover:opacity-90 disabled:opacity-50 max-sm:min-h-[44px]"
                     >
-                      Enviar — próxima fase
+                      {sending?.id === entry.id ? <Loader2 className="size-3.5 animate-spin" /> : <Send className="size-3.5" />}
+                      Enviar
                     </button>
                   )}
                   <button

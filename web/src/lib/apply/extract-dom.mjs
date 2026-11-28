@@ -29,13 +29,20 @@
  * @returns {{title: string, fields: Array<Record<string, unknown>>}}
  */
 export function extractFormDom() {
-  const clean = (s) => (s || "").replace(/\s+/g, " ").trim().slice(0, 160);
+  // Zero-width and BOM characters: MUI-style forms carry label elements whose
+  // textContent is a bare U+200B (FullStack Connect renders every MuiFormLabel
+  // that way, with the real question text in a plain grid div three levels up).
+  // String.trim() does NOT strip them, so a ZWSP-only string read as a usable
+  // label and short-circuited every fallback below. Stripped at the choke
+  // points: clean(), ok(), and the ancestor-text fallback added in labelFor.
+  const ZW_RE = /[\u200B-\u200D\uFEFF]/g;
+  const clean = (s) => (s || "").replace(ZW_RE, "").replace(/\s+/g, " ").trim().slice(0, 160);
   const isUuid = (s) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s.trim());
   // generic placeholders that masquerade as labels (Ashby/react-select)
-  const isGenericPh = (s) => /^(start typing|select\b|choose|search\b|type\b|--|please select|e\.?g\.?)/i.test(s.trim());
-  // a usable label: not empty, not a UUID, not a generic placeholder
+  const isGenericPh = (s) => /^(start typing|select\b|choose|search\b|type\b|enter\b|--|please select|e\.?g\.?)/i.test(s.trim());
+  // a usable label: not empty (ZWSP counts as empty), not a UUID, not a generic placeholder
   const ok = (s) => {
-    const t = (s || "").trim();
+    const t = clean(s);
     return t && !isUuid(t) && !isGenericPh(t) ? t : "";
   };
   // Pure label text: a wrapping <label>Gender<select>…</select></label> would
@@ -89,6 +96,18 @@ export function extractFormDom() {
     }
     const ph = el.placeholder;
     if (ok(ph)) return ph;
+    // MUI-style SPAs (FullStack Connect): the real question text is a plain
+    // grid div 2-4 levels up, with a zero-width label element in between and
+    // a generic placeholder on the input. Take the NEAREST ancestor whose text
+    // reads like a question — the required marker "*" ends the label, helper
+    // text follows it — before falling back to the raw input name. Nearest
+    // first, so a field finds its own cell before any container that already
+    // concatenates its siblings' labels.
+    let anc = el.parentElement;
+    for (let i = 0; i < 6 && anc; i++, anc = anc.parentElement) {
+      const t = clean(anc.textContent).split("*")[0].trim();
+      if (ok(t) && t.length <= 90) return t;
+    }
     const name = el.name;
     return ok(name); // never a UUID/placeholder; "" → caller shows "Untitled"
   }

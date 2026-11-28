@@ -569,3 +569,103 @@ export async function handoffSession(id: string): Promise<void> {
   }
   await s.page.bringToFront().catch(() => {});
 }
+
+/** What counts as a confirmation after a submit click. Deliberately broad in
+ *  English and Spanish — the common ATS phrasings — because the SENDER's
+ *  decision is conservative: absence of evidence never marks a send. */
+const SUBMIT_CONFIRM_RE =
+  /thank(s| you)|application (has been |was )?(received|submitted|received successfully)|we('ve| have) received (your|the) application|successfully (submitted|applied)|application (complete|submitted)|confirmation|applied\b|gracias por (postular|tu)|hemos recibido tu (postulaci|candidatura)/i;
+/** Signals the click did NOT send: a validation error or a next step. */
+const SUBMIT_ERROR_RE = /required|please (fill|complete|provide|select)|error|invalid|missing|falta|complet/i;
+
+/**
+ * Click the form's submit control — the ONE deliberate submit path in this app.
+ *
+ * Exists for the auto queue's approval click only (FORK.md § Auto-apply): a
+ * deterministic action taken after a human approved the reviewed payload.
+ * Never a model choice (drive.ts's vocabulary keeps refusing submit-like
+ * actions via SUBMIT_RX), never reachable from the extension, never called by
+ * modes/apply.md.
+ *
+ * Classification is honest by construction: `confirmed` is true only on
+ * positive evidence (confirmation copy on the resulting page), `navigated`
+ * reports movement without vouching for it, and the caller decides — an
+ * unconfirmed click is never a sent application.
+ *
+ * @param {string} id session id
+ * @returns {Promise<{clicked: string; navigated: boolean; confirmed: boolean; shot: Buffer | null}>}
+ */
+export async function submitSession(id: string): Promise<{
+  clicked: string;
+  navigated: boolean;
+  confirmed: boolean;
+  shot: Buffer | null;
+}> {
+  const s = SESSIONS.get(id);
+  if (!s) throw new Error("apply session not found");
+  const frame = s.frame;
+  const startPath = (() => {
+    try {
+      return new URL(frame.url()).pathname;
+    } catch {
+      return frame.url();
+    }
+  })();
+
+  // Best-first candidates: an explicit submit control inside the form beats a
+  // text match (forms often carry an "Apply"-labeled link that OPENS things —
+  // that is the button tryApplyTrigger clicks, never this one).
+  const selectors = [
+    'form button[type="submit"]',
+    'form input[type="submit"]',
+    'button[type="submit"]',
+    'input[type="submit"]',
+  ];
+  let control: import("playwright-core").Locator | null = null;
+  for (const sel of selectors) {
+    const loc = frame.locator(sel).first();
+    if ((await loc.count().catch(() => 0)) > 0) {
+      control = loc;
+      break;
+    }
+  }
+  if (!control) {
+    const byText = frame.locator("button:visible", { hasText: /^(submit|send application|apply (and|&) submit|enviar|finalizar)/i });
+    if ((await byText.count().catch(() => 0)) > 0) control = byText.first();
+  }
+  if (!control) throw new Error("no submit control found on this form");
+
+  const clicked = (await control.textContent().catch(() => "")) || "submit";
+  await control.click({ timeout: 10_000 });
+
+  // Give the app a moment to react, then classify what actually happened.
+  await s.page.waitForTimeout(2_500).catch(() => {});
+  const endPath = (() => {
+    try {
+      return new URL(s.page.url()).pathname;
+    } catch {
+      return s.page.url();
+    }
+  })();
+  const navigated = endPath !== startPath;
+
+  let confirmed = false;
+  let errorish = false;
+  for (const fr of s.page.frames()) {
+    const text = await fr.textContent("body").catch(() => "");
+    if (!text) continue;
+    if (SUBMIT_CONFIRM_RE.test(text)) confirmed = true;
+    if (SUBMIT_ERROR_RE.test(text)) errorish = true;
+  }
+  // An error-banner page with confirmation words happens (dark patterns keep
+  // the header "thank you" while a validation toast screams). Errors win ties.
+  if (errorish && !navigated) confirmed = false;
+
+  let shot: Buffer | null = null;
+  try {
+    shot = (await s.page.screenshot({ type: "jpeg", quality: 60 })) as Buffer;
+  } catch {
+    /* the page may be mid-navigation */
+  }
+  return { clicked: clicked.trim().slice(0, 60), navigated, confirmed, shot };
+}
