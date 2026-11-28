@@ -19,6 +19,14 @@ before changing anything under `web/`.
 
 3. **Nothing is ever submitted automatically.** The apply flow fills in and previews;
    a human presses send. There is no exception, no flag, and no "just for testing".
+   No route in this app, no model call, and no extension code path ever submits.
+   **Fork amendment (see FORK.md § Auto-apply):** the divergence lives in a *separate,
+   code-gated actor*, never in a loosening of this rule — an orchestrator that may
+   submit only on (a) an explicit approval click in the queue UI, or (b) an explicit
+   per-portal + score opt-in in `config/auto-apply.yml`. The answers bank this fork
+   adds (`web/src/lib/apply/answers-bank.mjs`, byte-parity with `lib/answers-bank.mjs`)
+   is a source of pre-approved facts, not a submit path; its sensitive entries always
+   carry `needs_confirmation: true`.
 
 ## A missing file is not a malformed file
 

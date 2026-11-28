@@ -18,6 +18,8 @@ If Playwright is not available, ask the candidate to paste the questions or shar
 
 Do not submit the form. Stop before Submit, Send, or Apply. Continue only after the candidate confirms they submitted it.
 
+> **Fork divergence (this repo):** this mode stays exactly as written — it fills and stops. The fork's automated submit path, when it exists, is the orchestrator documented in `FORK.md` (§ Auto-apply): a deterministic, code-gated actor (a queue approval click, or an explicit per-portal + score opt-in in config), never this mode, never the extension, never a model call.
+
 ## Requirements
 
 - **Best with Playwright in visible mode.** The candidate sees the browser this project launched. The agent uses that page.
@@ -187,6 +189,15 @@ Before drafting answers, read the matched report's Block G fixed-term finding an
      - Prints `{"freeText": [...]}`, or `null` when the report has no Block H. There is no `--strict` counterpart: an empty `freeText` means the block exists but did not follow the convention, which is an expected outcome and not a corrupted report.
      - Prefer `## Application Answers` when both exist. Block H is what the evaluation *drafted*, not what the candidate actually sent.
      - An empty `freeText` on a Block H that clearly has content is the one case to fall back to prose. Say that is what you are doing.
+4c. **Answers bank (fork)** — `data/answers-bank.md` is the cross-application answer store: questions a form asked once, answered by the candidate, reused. It outranks per-report answers for stability and costs nothing:
+
+    ```bash
+    node answers-bank.mjs --lookup --question "Will you require sponsorship?"
+    ```
+
+    - An `answered` hit with `Auto-fill: yes` and `Sensitive: no` may be typed into the form like a profile fact. A `sensitive` hit (visa, salary, EEO) rides along as a prefill the candidate ticks themselves — the bank never takes that tick away from them.
+    - Read the **Provenance** line the way item 4 reads report answers: `user-stated` / `user-accepted` is the candidate's own wording and may be reused verbatim; anything `derived` / `planner-drafted` is a draft to adapt, not a fact.
+    - A miss is a miss — no fuzzy reuse. Queue it for the candidate instead: sensitive or required unknowns become pending entries (`--record`, or the extension answers route records them automatically), the candidate answers once, and no form asks again.
 5. If there is NO match → notify and offer to run a quick auto-pipeline
 
 ## Step 3 — Detect changes in the role

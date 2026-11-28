@@ -4,6 +4,7 @@ import { resolveCli, detectClis } from "@/lib/clis";
 import { pickDefaultInstalled } from "@/lib/cli-pick.mjs";
 import { careerOpsRoot, readMemory } from "@/lib/career-ops";
 import { buildAnswerPrompt } from "@/lib/apply/answer-prompt.mjs";
+import { planWithBank, parseAnswersBank, recordMisses, formatAnswersBank } from "@/lib/apply/answers-bank.mjs";
 import { resolveRunModel } from "@/lib/run-model";
 import { modelLabel } from "@/lib/cli-model.mjs";
 import { normalizeExtensionRequest, planTitle } from "@/lib/apply/extension-request.mjs";
@@ -71,6 +72,34 @@ export async function POST(req: Request) {
     return Response.json({ error: runModel.error }, { status: 400 });
   }
 
+  // ── The answers bank (data/answers-bank.md) ────────────────────────────
+  // Known questions are answered from the user's own banked facts; the planner
+  // drafts only what the bank does not know. Two failure modes, deliberately
+  // different: a MISSING bank is not an error (it starts empty, exactly like
+  // cv.md on a fresh install), but a bank that does not PARSE is surfaced in
+  // the panel log and drafting continues without it — a typo in a hand-edited
+  // bank must not cost the whole form. Banked sensitive answers (visa, salary,
+  // EEO) ride along as prefillReview: the value is the user's own stated fact,
+  // but needs_confirmation stays true so the panel never auto-ticks them.
+  const bankPath = path.join(careerOpsRoot(), "data", "answers-bank.md");
+  const bank: { answered: object[]; pending: object[] } = { answered: [], pending: [] };
+  let bankWarning = "";
+  try {
+    const text = fs.existsSync(bankPath) ? fs.readFileSync(bankPath, "utf-8") : "";
+    if (text) {
+      const parsed = parseAnswersBank(text);
+      bank.answered = parsed.answered;
+      bank.pending = parsed.pending;
+      if (parsed.unreadable.length) {
+        bankWarning =
+          `⚠ answers-bank has ${parsed.unreadable.length} unreadable piece(s); ` +
+          "run `node answers-bank.mjs --list` to see them. Continuing without those entries.";
+      }
+    }
+  } catch (err) {
+    bankWarning = `⚠ answers-bank could not be read (${(err as Error).message}); continuing without it.`;
+  }
+
   const t0 = Date.now();
   const encoder = new TextEncoder();
   const logPath = path.join(careerOpsRoot(), ".career-ops-web", "extension-answers.log");
@@ -115,15 +144,34 @@ export async function POST(req: Request) {
       }
 
       const mem = readMemory().trim();
-      const prompt = buildAnswerPrompt({ title, fields, memory: mem });
+
+      // Split the form through the bank BEFORE drafting: banked fields cost
+      // no planner tokens and no minutes, and a fully-banked form skips the
+      // CLI run entirely.
+      const plan = planWithBank(fields, bank);
 
       // Say WHICH model, not just which CLI. Two runs that read identically in
       // the log can differ 20x in cost, and the extension panel is the only
       // place the user sees this before approving the answers.
       emit({ t: "run", cliId, cliName: spec.name, model: runModel.model, source: runModel.source, paid: runModel.paid });
-      log(`Form: "${title}" · ${fields.length} fields · prompt ${prompt.length} chars`);
-      log(`Planner: ${modelLabel(spec.name, runModel)} (${binPath})`);
-      emit({ t: "form", title, fields: fields.length });
+      const known = plan.stats.banked + plan.stats.prefillReview;
+      log(`Form: "${title}" · ${fields.length} fields · banco: ${known} conocidas · ${plan.stats.planner} a redactar`);
+      if (bankWarning) log(bankWarning);
+      emit({ t: "bank", used: known, planner: plan.stats.planner });
+
+      if (plan.plannerFields.length === 0) {
+        // Fully banked: every answer is the user's own stated fact, already
+        // carrying needs_confirmation (false only for benign auto-fill ones).
+        // No model, no cost, no wait.
+        log("Every answer came from your bank — no planner run needed.");
+        emit({ t: "done", answers: plan.answers, truncated: false, count: Object.keys(plan.answers).length });
+        controller.close();
+        return;
+      }
+
+      const prompt = buildAnswerPrompt({ title, fields: plan.plannerFields, memory: mem });
+      log(`Planner: ${modelLabel(spec.name, runModel)} (${binPath}) — drafting ${plan.plannerFields.length} fields`);
+      emit({ t: "form", title, fields: plan.plannerFields.length });
 
       const result = await runPlanner({
         cliId,
@@ -131,7 +179,7 @@ export async function POST(req: Request) {
         binPath,
         model: runModel.model,
         prompt,
-        fieldCount: fields.length,
+        fieldCount: plan.plannerFields.length,
         cwd: careerOpsRoot(),
         t0,
         log,
@@ -157,9 +205,41 @@ export async function POST(req: Request) {
         );
       }
 
-      const count = Object.keys(obj).length;
-      log(`Parsed ${count} answers${truncated ? " (recovered from truncated output)" : ""}`);
-      emit({ t: "done", answers: obj, truncated, count });
+      // Merge: bank answers for the known fields, planner drafts for the rest.
+      // Same key namespace (field ids), disjoint by construction.
+      const answers = { ...plan.answers, ...obj };
+
+      // ── Grow the bank from what this form revealed ─────────────────────
+      // Sensitive unknowns and required benign unknowns become pending
+      // entries, so the user answers them ONCE. Motivation questions and
+      // optional benign noise are not recorded (recordMisses' triage).
+      // Best-effort: a bank that cannot be written is logged, never fatal —
+      // the answers the user is waiting for have already been merged above.
+      try {
+        const drafts: Record<string, string> = {};
+        for (const f of plan.plannerFields) {
+          const a = (obj as Record<string, { value?: string; needs_confirmation?: boolean }>)[f.id];
+          if (a && a.value && a.needs_confirmation !== true) drafts[f.id] = a.value;
+        }
+        const where = `${title}${/^https?:\/\//i.test(url) ? ` (${new URL(url).host})` : ""}`;
+        const { added } = recordMisses(bank, plan.plannerFields, drafts, {
+          where,
+          date: new Date().toISOString().slice(0, 10),
+        });
+        if (added.length) {
+          const tmp = `${bankPath}.tmp-${Date.now()}`;
+          fs.writeFileSync(tmp, formatAnswersBank(bank), "utf-8");
+          fs.renameSync(tmp, bankPath);
+          log(`${added.length} pregunta(s) nueva(s) quedaron pendientes en tu banco — node answers-bank.mjs --pending`);
+          emit({ t: "bank", used: known, planner: plan.stats.planner, pendingNew: added.length });
+        }
+      } catch (err) {
+        log(`⚠ could not record new pending questions in the bank: ${(err as Error).message}`);
+      }
+
+      const count = Object.keys(answers).length;
+      log(`Parsed ${count} answers (${known} from your bank)${truncated ? " (recovered from truncated output)" : ""}`);
+      emit({ t: "done", answers, truncated, count });
       controller.close();
     },
   });

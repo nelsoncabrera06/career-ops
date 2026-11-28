@@ -100,3 +100,46 @@ Solo `web/` (más dos docs). El resto de tus "customizaciones" son archivos de u
 que ya están fuera de git. Si algún día querés que actualizar deje de doler del todo,
 los candidatos a PR upstream son el fix del mensaje de error de cuota y el selector de
 modelo; el refactor de profile/CV es el que sí es tuyo.
+
+## Divergencia de principio: auto-apply
+
+Upstream prohíbe el submit automático por diseño (web/AGENTS.md regla 3,
+LEGAL_DISCLAIMER.md §5: "auto-submitting without human review" es uso inaceptable).
+Este fork lo enmienda **conscientemente** — es tu cuenta, tu búsqueda y tu decisión —
+y la enmienda está diseñada para que la herramienta siga siendo mejor que el spam
+que los ATS ya detectan y auto-rechazan:
+
+**Lo que NO cambia (intacto, con tests que lo siguen exigiendo):**
+
+- La extensión de Chrome no tiene camino de submit;
+  `tests/extension-bundle-sync.test.mjs` sigue fallando si aparece uno.
+- Ningún LLM elige "submit": `drive.ts` sigue sin la acción en su vocabulario
+  (`SUBMIT_RX`), y el planner solo draftea texto.
+- El submit es una acción determinista del orquestador (Fase 2), disparada por
+  (a) tu click en la cola de aprobación, o (b) el gate explícito por portal +
+  score de `config/auto-apply.yml`. Nunca un prompt, nunca una decisión del modelo.
+
+**Lo que cambia (Fase 1, construida):**
+
+- **Banco de respuestas** — `data/answers-bank.md`: preguntas → respuestas con
+  procedencia. `user-stated` pisa; `derived`/`planner-drafted` jamás pisa a un
+  `user-stated`. Las sensibles (visa, salario, EEO) viajan prefilled pero
+  SIEMPRE con tick humano. Las desconocidas quedan pendientes y las respondés
+  una sola vez (`node answers-bank.mjs --pending`).
+- Archivos nuevos del sistema: `lib/answers-bank.mjs` (motor canónico),
+  `answers-bank.mjs` (CLI), `templates/answers-bank.template.md`,
+  `web/src/lib/apply/answers-bank.mjs` (copia byte-a-byte con test de paridad),
+  `tests/answers-bank.test.mjs`. El motor NO se parsea solo acá: cualquier cambio
+  se edita en `lib/` y se copia (`cp lib/answers-bank.mjs web/src/lib/apply/`).
+
+**Reglas de rate pactadas con vos (Fase 2 las implementa):**
+
+- Cap global configurable; default 12/día, ajustable hasta ~30.
+- LinkedIn Easy Apply: su propio tapón, máximo 5/día.
+- CAPTCHA / anti-bot → handoff humano (la ventana a pantalla para vos),
+  nunca evasión.
+
+**Riesgos asumidos:** los ToS de cada portal son tuyos que leer; LinkedIn es el
+más agresivo con cuentas automatizadas (por eso el discovery va por las alertas
+de email → `linkedin-watch.mjs`, contacto bot cero). El diseño con gates existe
+para que el volumen no destruya la señal de calidad que hace que esto funcione.
