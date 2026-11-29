@@ -34,7 +34,7 @@ export function buildAnswerPrompt({ title, fields, memory = "" }) {
   const fieldsList = fields
     .map((f) => `${f.id}\t${f.type}${f.required ? "*" : ""}\t${f.label}${f.options ? `\t[options: ${f.options.join(" | ")}]` : ""}`)
     .join("\n");
-  return `You are pre-filling a job application for the user (company/role: ${title}). Read cv.md and config/profile.yml; if a matching report for this company exists in reports/, read it too. Ground EVERY answer in the REAL candidate — never invent facts.${memory ? `\n\nDurable notes about the user:\n${memory}` : ""}
+  return `You are pre-filling a job application for the user (company/role: ${title}). Read cv.md and config/profile.yml; if a matching report for this company exists in reports/, read it too; if voice-dna.md exists, apply its writing rules — especially any application-answer section (recruiters skim, short is respectful). Ground EVERY answer in the REAL candidate — never invent facts.${memory ? `\n\nDurable notes about the user:\n${memory}` : ""}
 
 FIELDS (id ⇥ type ⇥ label ⇥ options):
 ${fieldsList}
@@ -47,6 +47,8 @@ For each field give the best answer:
 
 needs_confirmation — the carve-out, and its limit:
 - NEVER fill legal / visa / work-authorization / salary / demographic / sensitive fields → set needs_confirmation:true and value:"" . The candidate answers those, always.
+- A field with NO usable label, or a label duplicated from another field (the extractor saw no question for it): value:"" and needs_confirmation:true — NEVER guess which question a box is. A blank the candidate completes by hand beats a confident answer to the wrong question.
+- If the same label appears on multiple fields, answer only the FIRST; the rest get value:"" and needs_confirmation:true (the same fact asked twice is the candidate's call to repeat, and a widget split into parts needs the parts, not the whole).
 - Every OTHER field must get a draft. An empty value there is not caution, it is a blank field the candidate has to write from scratch — which is the whole job you were asked to do.
 
 Output ONLY a compact JSON object mapping each field id → {"value": "...", "needs_confirmation": boolean}. No prose, no markdown, no code fence.`;

@@ -136,6 +136,7 @@ try {
       { id: questionId('Email'), question: 'Email', answer: 'nelson@example.com', category: 'contact', sensitive: false, autoFill: true, provenance: 'user-stated 2026-11-28', updated: '2026-11-28' },
       { id: questionId('Will you require sponsorship?'), question: 'Will you require sponsorship?', answer: 'No', detail: 'EOR', category: 'work_authorization', sensitive: true, autoFill: true, provenance: 'user-stated 2026-11-28', updated: '2026-11-28' },
       { id: questionId('City'), question: 'City', answer: 'Buenos Aires', category: 'location', sensitive: false, autoFill: false, provenance: 'user-stated 2026-11-28', updated: '2026-11-28' },
+      { id: questionId('Phone'), question: 'Phone', answer: '+54 11 2475-7891', category: 'contact', sensitive: false, autoFill: true, provenance: 'user-stated 2026-11-28', updated: '2026-11-28' },
     ],
     pending: [],
   };
@@ -145,13 +146,42 @@ try {
     { id: 'co2', type: 'text', label: 'City', required: true },
     { id: 'co3', type: 'text', label: 'Why do you want to join?', required: true },
     { id: 'co4', type: 'text', label: '', required: false },
+    // the MUI phone: several fields, one label — ambiguity routes to the planner
+    { id: 'co5', type: 'text', label: 'Phone', required: true },
+    { id: 'co6', type: 'text', label: 'Phone', required: true },
   ], bank);
   eq('banked benign answer pre-ticked', plan.answers.co0, { value: 'nelson@example.com', needs_confirmation: false, from_bank: true });
   eq('sensitive answer prefilled but always reviewed', plan.answers.co1, { value: 'No', needs_confirmation: true, from_bank: true });
   eq('auto-fill: no answers ride along for review', plan.answers.co2, { value: 'Buenos Aires', needs_confirmation: true, from_bank: true });
   ok('motivation goes to the planner', plan.plannerFields.some((f) => f.id === 'co3'));
   ok('unlabeled field goes to the planner', plan.plannerFields.some((f) => f.id === 'co4'));
-  eq('stats', plan.stats, { banked: 1, prefillReview: 2, planner: 2 });
+  eq('a question split across several fields routes to the planner, never the same answer in every box', plan.answers.co5 === undefined && plan.plannerFields.some((f) => f.id === 'co5') && plan.plannerFields.some((f) => f.id === 'co6'), true);
+  eq('stats', plan.stats, { banked: 1, prefillReview: 2, planner: 4 });
+
+  // The MUI phone: THREE boxes ("+54 11 2475-7891" → country / area / number)
+  // — the one deterministic split ambiguity allows, straight from the bank.
+  const plan3 = planWithBank([
+    { id: 'p0', type: 'text', label: 'Phone', required: true },
+    { id: 'p1', type: 'text', label: 'Phone', required: true },
+    { id: 'p2', type: 'text', label: 'Phone', required: true },
+  ], bank);
+  eq('phone parts split deterministically from the banked number',
+    [plan3.answers.p0, plan3.answers.p1, plan3.answers.p2].map((a) => a?.value),
+    ['54', '11', '2475-7891']);
+  eq('each phone part is the user\'s own fact', plan3.answers.p1.from_bank === true && plan3.answers.p1.needs_confirmation === false, true);
+  eq('no planner run needed for the split', plan3.plannerFields.length, 0);
+
+  // FOUR boxes (a hidden master + three parts): first carries the whole
+  // banked number, the parts follow — the shape the live MUI form validated.
+  const plan4 = planWithBank([
+    { id: 'm0', type: 'text', label: 'Phone', required: true },
+    { id: 'm1', type: 'text', label: 'Phone', required: true },
+    { id: 'm2', type: 'text', label: 'Phone', required: true },
+    { id: 'm3', type: 'text', label: 'Phone', required: true },
+  ], bank);
+  eq('four phone boxes: master gets the full number, parts follow',
+    [plan4.answers.m0, plan4.answers.m1, plan4.answers.m2, plan4.answers.m3].map((a) => a?.value),
+    ['+54 11 2475-7891', '54', '11', '2475-7891']);
 
   // ── 6. provenance protection ───────────────────────────────────────────
   const mut = { answered: [], pending: [] };

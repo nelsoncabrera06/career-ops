@@ -4,7 +4,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { careerOpsRoot, readApplications, rootScript } from "@/lib/career-ops";
 import { cellUrl } from "@/lib/job-pipeline-link.mjs";
-import { openSession, fillSession, closeSession, handoffSession, submitSession } from "@/lib/apply/session";
+import { openSession, getSession, fillSession, closeSession, handoffSession, submitSession } from "@/lib/apply/session";
 import { matchAnswers, readableLabel } from "@/lib/auto/send-match.mjs";
 import { readAutoConfig, readQueue, updateEntry, budgetCounters, localToday } from "@/lib/auto/queue.mjs";
 
@@ -43,13 +43,14 @@ const execFileAsync = promisify(execFile);
 type PrepField = {
   id: string; type: string; label: string; required: boolean;
   options: string[] | null; nativeId: string | null; nativeName: string | null;
+  combobox?: boolean;
 };
 type DraftAnswer = { value: string; needs_confirmation: boolean; from_bank?: boolean };
 type QueueEntry = {
   id: string; company: string; role: string; url: string; portal: string | null;
   rowN: string; score: number | null; stage: string;
   prep: null | {
-    title: string; fieldCount: number; fields: PrepField[];
+    title: string; sessionId?: string; fieldCount: number; fields: PrepField[];
     answers: Record<string, DraftAnswer>; cvPath: string | null;
   };
   blocked: string | null; error: string | null; sentAt: string | null;
@@ -161,6 +162,77 @@ export async function POST(req: Request) {
         /* ignore */
       }
 
+      // Re-use the live review session if it is still open on-screen; otherwise
+      // re-open and re-fill deterministically from the approved payload.
+      const existing = prep.sessionId ? getSession(prep.sessionId) : undefined;
+      if (existing) {
+        log(`Using live open window (${existing.id}) — clicking submit directly`);
+        try {
+          await handoffSession(existing.id);
+        } catch {
+          /* ignore */
+        }
+        const result = await submitSession(existing.id);
+        const shotRel = path.join(".career-ops-web", "auto", `${entry.id}-sent.jpg`);
+        if (result.shot) {
+          try {
+            fs.mkdirSync(path.join(root, ".career-ops-web", "auto"), { recursive: true });
+            fs.writeFileSync(path.join(root, shotRel), result.shot);
+          } catch {
+            /* best-effort evidence */
+          }
+        }
+        if (!result.confirmed) {
+          const why = result.navigated
+            ? "The form moved but no confirmation was found — verify in the window (nothing was marked sent)."
+            : `The form did not react to the submit click${result.blockers.length ? ` — it flagged: ${result.blockers.slice(0, 4).join(" / ")}` : ""} — finish it in the window by hand.`;
+          await finish("needs-you", { stage: "needs-you", blocked: result.navigated ? "no-confirmation" : "no-reaction" }, why);
+          return;
+        }
+        const statusScript = rootScript("set-status");
+        if (statusScript) {
+          try {
+            const requested = Number(process.env.CAREER_OPS_TRACKER_LOCK_TIMEOUT_MS);
+            const env = {
+              ...process.env,
+              CAREER_OPS_ROOT: root,
+              CAREER_OPS_TRACKER_LOCK_TIMEOUT_MS: String(
+                Number.isFinite(requested) && requested > 0 ? Math.min(requested, LOCK_WAIT_CEILING_MS) : 10_000,
+              ),
+            };
+            await execFileAsync(
+              process.execPath,
+              [statusScript, "--row", entry.rowN, "Applied", "--source", "web", "--note", "sent via auto-apply queue", "--json"],
+              { cwd: path.dirname(statusScript), env, timeout: 60_000, maxBuffer: 2_000_000 },
+            );
+            log(`Tracker row #${entry.rowN} → Applied (follow-up seeded by the status hook)`);
+          } catch (err) {
+            const msg = (err as Error).message;
+            log(`⚠ application sent, but the tracker write failed: ${msg}`);
+            const updated = await updateEntry(root, id, {
+              stage: "sent",
+              sentAt: new Date().toISOString(),
+              submit: { clicked: result.clicked, navigated: result.navigated, confirmed: result.confirmed, shot: shotRel, sentAt: new Date().toISOString() },
+              error: `sent — but the tracker row did not move to Applied: ${msg.slice(0, 120)}`,
+            });
+            emit({ t: "done", entry: updated });
+            controller.close();
+            return;
+          }
+        }
+        const updated = await updateEntry(root, id, {
+          stage: "sent",
+          sentAt: new Date().toISOString(),
+          error: null,
+          blocked: null,
+          submit: { clicked: result.clicked, navigated: result.navigated, confirmed: result.confirmed, shot: shotRel, sentAt: new Date().toISOString() },
+        });
+        log(`SENT ✔ (${result.clicked}) — confirmation detected, evidence at ${shotRel}`);
+        emit({ t: "done", entry: updated });
+        controller.close();
+        return;
+      }
+
       try {
         // ── 1. re-open the form ─────────────────────────────────────────
         log(`Opening ${entry.company} · ${entry.role}`);
@@ -256,7 +328,7 @@ export async function POST(req: Request) {
           }
           const why = result.navigated
             ? "The form moved but no confirmation was found — verify in the window (nothing was marked sent)."
-            : "The form did not react to the submit click — finish it in the window by hand.";
+            : `The form did not react to the submit click${result.blockers.length ? ` — it flagged: ${result.blockers.slice(0, 4).join(" / ")}` : ""} — finish it in the window by hand.`;
           await finish("needs-you", { stage: "needs-you", blocked: result.navigated ? "no-confirmation" : "no-reaction" }, why);
           return;
         }

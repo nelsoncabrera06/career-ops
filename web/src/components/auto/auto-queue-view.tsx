@@ -170,7 +170,8 @@ export function AutoQueueView({ initial }: { initial: QueueData }) {
       const res = await fetch("/api/auto/prepare", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: entry.id, cliId }),
+        // show: the window comes on-screen for the whole run — review mode.
+        body: JSON.stringify({ id: entry.id, cliId, show: true }),
       });
       if (!res.ok || !res.body) {
         const err = await res.json().catch(() => ({ error: "prepare failed" }));
@@ -217,6 +218,16 @@ export function AutoQueueView({ initial }: { initial: QueueData }) {
       );
       await refresh();
     }
+    setRunning(null);
+  };
+
+  const reprepareSingle = async (entry: Entry) => {
+    stopRef.current = false;
+    setRunning({ at: 1, total: 1, current: `${entry.company} · ${entry.role}`, logs: [] });
+    await prepareOne(entry, (line) =>
+      setRunning((r) => (r ? { ...r, logs: [...r.logs.slice(-4), line] } : r)),
+    );
+    await refresh();
     setRunning(null);
   };
 
@@ -433,13 +444,27 @@ export function AutoQueueView({ initial }: { initial: QueueData }) {
                     {entry.prep?.plannerUsed === false && <span>100% banco — 0 tokens</span>}
                   </p>
                 </div>
-                <div className="flex shrink-0 items-center gap-1">
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => void reprepareSingle(entry)}
+                    disabled={running != null || sending != null}
+                    title="Abrir el formulario en pantalla y ver cómo la AI lo autocompleta campo por campo (sin enviar)."
+                    className="inline-flex items-center gap-1.5 rounded-md border border-border bg-surface px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:border-brand/50 hover:text-brand disabled:opacity-50 max-sm:min-h-[44px]"
+                  >
+                    {running?.current === `${entry.company} · ${entry.role}` ? (
+                      <Loader2 className="size-3.5 animate-spin" />
+                    ) : (
+                      <RefreshCw className="size-3.5" />
+                    )}
+                    {entry.stage === "queued" ? "Completar form" : "Recompletar"}
+                  </button>
                   {entry.stage === "prepared" && (
                     <button
                       type="button"
                       onClick={() => void sendOne(entry)}
-                      disabled={sending != null}
-                      title="Enviar esta aplicación con el payload revisado — reabre el form, mapea tus respuestas aprobadas, clickea submit y exige confirmación."
+                      disabled={sending != null || running != null}
+                      title="Enviar esta aplicación con el payload revisado — usa la ventana abierta (o reabre y rellena), clickea submit y exige confirmación."
                       className="inline-flex items-center gap-1.5 rounded-md bg-brand px-2.5 py-1 text-xs font-medium text-brand-foreground transition-colors hover:opacity-90 disabled:opacity-50 max-sm:min-h-[44px]"
                     >
                       {sending?.id === entry.id ? <Loader2 className="size-3.5 animate-spin" /> : <Send className="size-3.5" />}

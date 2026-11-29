@@ -36,7 +36,12 @@ export function extractFormDom() {
   // label and short-circuited every fallback below. Stripped at the choke
   // points: clean(), ok(), and the ancestor-text fallback added in labelFor.
   const ZW_RE = /[\u200B-\u200D\uFEFF]/g;
-  const clean = (s) => (s || "").replace(ZW_RE, "").replace(/\s+/g, " ").trim().slice(0, 160);
+  // 400, not 160: the answers bank keys an entry by the sha1 of the WHOLE
+  // normalized question, and real MUI questions carry long parenthetical
+  // disclaimers ("Please list your college degree and institution. In the event
+  // you are selected…"). A 160-char cut hashed a DIFFERENT question than the
+  // one the bank holds, so the answer existed and was never used.
+  const clean = (s) => (s || "").replace(ZW_RE, "").replace(/\s+/g, " ").trim().slice(0, 400);
   const isUuid = (s) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s.trim());
   // generic placeholders that masquerade as labels (Ashby/react-select)
   const isGenericPh = (s) => /^(start typing|select\b|choose|search\b|type\b|enter\b|--|please select|e\.?g\.?)/i.test(s.trim());
@@ -102,11 +107,62 @@ export function extractFormDom() {
     // reads like a question — the required marker "*" ends the label, helper
     // text follows it — before falling back to the raw input name. Nearest
     // first, so a field finds its own cell before any container that already
-    // concatenates its siblings' labels.
+    // concatenates its siblings' labels. HINT text is skipped: it sits one
+    // level below the label cell and reads like a label otherwise ("Keep in
+    // mind that a good LinkedIn profile…" became the LinkedIn field's label
+    // on the first run, and the bank correctly refused to match it).
+    const isHintish = (t) =>
+      /^(keep in mind|note\b|hint\b|tip\b|help\b|only (for|needed)|required only|optional\b|accepted file types|we (do not|don't) (accept|offer)|must be|please (use|do|make))|https?:\/\//i.test(t) ||
+      // Real questions carry long parenthetical disclaimers ("… (Count only
+      // post-college, full-time paid experiences. Please exclude internships…)"),
+      // and a hard cap made the walk skip the true label cell and climb into a
+      // CONTAINER instead — which is how the degree box inherited "Phone" and
+      // the background-check dropdown lost its question entirely. The cap stays
+      // only as a last-resort backstop, well above any real question.
+      t.length > 400;
+    // A candidate is THIS field's label only when nothing follows its required
+    // marker. A container concatenates its children's labels ("Phone*Current
+    // company*What country…"), so splitting at the first "*" would hand the
+    // field a NEIGHBOUR's question — the bug that put "Phone" on the degree
+    // textarea and left the background-check select unlabeled.
+    const isOwnLabel = (raw) => {
+      const star = raw.indexOf("*");
+      return star < 0 || raw.slice(star + 1).trim() === "";
+    };
     let anc = el.parentElement;
     for (let i = 0; i < 6 && anc; i++, anc = anc.parentElement) {
-      const t = clean(anc.textContent).split("*")[0].trim();
-      if (ok(t) && t.length <= 90) return t;
+      const raw = clean(anc.textContent);
+      const t = raw.split("*")[0].trim();
+      if (ok(t) && !isHintish(t) && isOwnLabel(raw)) {
+        // The required marker rides on the label cell; record it before the
+        // split discards it (MUI puts requiredness here, not on the input).
+        if (raw.includes("*")) el.setAttribute("data-co-star", "1");
+        return t;
+      }
+    }
+    // Sibling cells: MUI grids often put the question in a SIBLING cell of
+    // the input's cell (label-left, input-right) — no ancestor ever sees it.
+    // The label is the cell NEAREST the input's own cell, PRECEDING first
+    // (label-left) then following (label-right). NEVER the row's first
+    // readable cell: in a grid row carrying two question pairs, that is the
+    // NEIGHBOR question's label — which is how "54" (a phone part) landed in
+    // the degree box on the first live review.
+    let sib = el.parentElement;
+    for (let i = 0; i < 6 && sib; i++, sib = sib.parentElement) {
+      const cells = sib.children ? Array.from(sib.children) : [];
+      const mineIdx = cells.findIndex((c) => c.contains(el));
+      if (mineIdx < 0 || cells.length < 2) continue;
+      const ordered = [];
+      for (let j = mineIdx - 1; j >= 0; j -= 1) ordered.push(cells[j]);
+      for (let j = mineIdx + 1; j < cells.length; j += 1) ordered.push(cells[j]);
+      for (const c of ordered) {
+        const raw = clean(c.textContent);
+        const t = raw.split("*")[0].trim();
+        if (ok(t) && !isHintish(t) && isOwnLabel(raw)) {
+          if (raw.includes("*")) el.setAttribute("data-co-star", "1");
+          return t;
+        }
+      }
     }
     const name = el.name;
     return ok(name); // never a UUID/placeholder; "" → caller shows "Untitled"
@@ -152,6 +208,15 @@ export function extractFormDom() {
     const itype = (el.type || "").toLowerCase();
     if (tag === "input" && ["hidden", "submit", "button", "image", "reset"].includes(itype)) continue;
     if (el.offsetParent === null && itype !== "radio" && itype !== "checkbox") continue;
+    // Auto-sizing textareas render a zero-height SHADOW replica of the real
+    // control (MUI TextareaAutosize: same form control, no name). It is not a
+    // separate question — it is the same one twice — and keeping it made every
+    // textarea collide with itself, which is what turned the answers-bank's
+    // phone split into "54 / 11 / 2475-7891" and produced duplicate
+    // "Additional Info" rows. Cannot be filled or read, so drop it. File,
+    // radio and checkbox are exempt: they are legitimately zero-sized when the
+    // real control is a styled wrapper.
+    if (el.getBoundingClientRect().height === 0 && !["radio", "checkbox", "file"].includes(itype)) continue;
     // skip ATS "autofill from resume / parse my CV" helper widgets (Ashby) — these
     // are convenience uploaders, not real application fields.
     if (el.closest('[class*="autofill" i]')) continue;
@@ -163,14 +228,24 @@ export function extractFormDom() {
     const isCombobox = el.getAttribute("role") === "combobox";
     if (inReactSelect && tag === "input" && !isCombobox) continue;
 
-    const required = el.required || el.getAttribute("aria-required") === "true";
+    // MUI marks requiredness with the "*" on the LABEL, not on the input —
+    // labelFor's walks split that marker away, so it records it as an
+    // attribute while it is still visible. Compute the label FIRST, then
+    // derive required from input attrs + the star marker + a trailing "*"
+    // (label[for] paths keep the star in the text).
+    const labelText = clean(labelFor(el));
+    const required =
+      el.required ||
+      el.getAttribute("aria-required") === "true" ||
+      el.getAttribute("data-co-star") === "1" ||
+      /\*\s*$/.test(labelText);
     const nativeId = el.id || undefined;
     const nativeName = el.name || undefined;
     const fid = `co${n++}`;
 
     if (isCombobox) {
       el.setAttribute("data-co-field", fid);
-      fields.push({ id: fid, type: "select", combobox: true, label: clean(labelFor(el)), required, options: [], nativeId, nativeName });
+      fields.push({ id: fid, type: "select", combobox: true, label: labelText, required, options: [], nativeId, nativeName });
       continue;
     }
 
@@ -195,7 +270,7 @@ export function extractFormDom() {
 
     if (tag === "select") {
       const options = Array.from(el.options).map((o) => clean(o.textContent)).filter((o) => o && !/^(select|choose|--)/i.test(o));
-      fields.push({ id: fid, type: "select", label: clean(labelFor(el)), required, options, nativeId, nativeName });
+      fields.push({ id: fid, type: "select", label: labelText, required, options, nativeId, nativeName });
       continue;
     }
     const type = tag === "textarea" ? "textarea" : ["email", "tel", "url", "number", "date", "checkbox", "file"].includes(itype) ? itype : "text";
@@ -203,7 +278,7 @@ export function extractFormDom() {
     fields.push({
       id: fid,
       type,
-      label: clean(labelFor(el)),
+      label: labelText,
       required,
       maxLength: ml && ml > 0 ? ml : undefined,
       value: el.value || undefined,

@@ -4,7 +4,7 @@ import { careerOpsRoot, readApplications } from "@/lib/career-ops";
 import { cellUrl } from "@/lib/job-pipeline-link.mjs";
 import { draftWithBank } from "@/lib/apply/draft-with-bank";
 import { openSession, getSession, fillSession, closeSession, handoffSession } from "@/lib/apply/session";
-import { resolveTailoredCv } from "@/lib/apply/cv";
+import { resolveTailoredCv, userCvPath } from "@/lib/apply/cv";
 import {
   readAutoConfig, readQueue, updateEntry, budgetCounters,
   localToday, AUTO_QUEUE_FILE,
@@ -54,7 +54,7 @@ type QueueEntry = {
 const BLOCK_HANDOFF = new Set(["bot-challenge", "login-wall", "auth-required", "bot-block", "captcha"]);
 
 export async function POST(req: Request) {
-  let body: { id?: unknown; cliId?: unknown };
+  let body: { id?: unknown; cliId?: unknown; show?: unknown };
   try {
     body = await req.json();
   } catch {
@@ -66,6 +66,10 @@ export async function POST(req: Request) {
   // so drafting uses the pinned model; the detection default can pick an
   // unpinned CLI and get refused by the model policy.
   const cliId = typeof body.cliId === "string" ? body.cliId : "";
+  // Review mode: bring the window ON-SCREEN for the whole run so the human
+  // can watch the fill happen. Attended reviews pass true; the unattended
+  // scheduler never does (5 windows popping at 7:30 is nobody's morning).
+  const show = body.show === true;
 
   const root = careerOpsRoot();
   const cfg = readAutoConfig(root);
@@ -77,10 +81,10 @@ export async function POST(req: Request) {
 
   const entry = queue.entries.find((e) => (e as QueueEntry).id === id) as QueueEntry | undefined;
   if (!entry) return Response.json({ error: `no queue entry '${id}'` }, { status: 404 });
-  // needs-you is retryable: the human fixed the block (logged in, solved the
-  // check) or the extractor got smarter — either way the entry wants another
-  // attempt rather than a manual discard-and-rebuild.
-  if (entry.stage !== "queued" && entry.stage !== "failed" && entry.stage !== "needs-you") {
+  // needs-you and prepared are retryable: the human fixed the block (logged
+  // in, solved the check), updated the answers bank, or wants to re-prepare and
+  // watch the fill live before sending.
+  if (entry.stage !== "queued" && entry.stage !== "failed" && entry.stage !== "needs-you" && entry.stage !== "prepared") {
     return Response.json({ error: `entry is ${entry.stage}, not queued` }, { status: 409 });
   }
 
@@ -173,6 +177,10 @@ export async function POST(req: Request) {
 
       log(`Form: "${opened.title}" · ${opened.fields.length} fields`);
       emit({ t: "session", title: opened.title, fields: opened.fields.length });
+      if (show) {
+        await handoffSession(opened.id).catch(() => {});
+        log("Window on-screen — watch it fill in real time");
+      }
 
       // Hard blocks the OPEN already diagnosed: the pact's handoff path.
       const block = opened.issues.find((i) => i.level === "block");
@@ -229,10 +237,12 @@ export async function POST(req: Request) {
         return;
       }
 
-      // ── 3. the report's own tailored CV ──────────────────────────────
-      const cvPath = await resolveTailoredCv(entry.company, entry.rowN || undefined);
+      // ── 3. the CV: the user's own file by explicit config first, the
+      // report's tailored PDF as fallback ─────────────────────────────────
+      const cv = userCvPath() ?? (await resolveTailoredCv(entry.company, entry.rowN || undefined));
+      const cvPath = cv ?? null;
       if (cvPath) log(`CV: ${path.basename(cvPath)} attached to resume fields`);
-      else log("No tailored CV for this report — resume fields will need your file at send time");
+      else log("No CV configured (application.cv_path) and no tailored PDF for this report");
 
       // ── 4. fill + verify ─────────────────────────────────────────────
       const answers: Record<string, string> = {};
@@ -272,7 +282,12 @@ export async function POST(req: Request) {
         log(`⚠ screenshot failed: ${(err as Error).message}`);
       }
 
-      await closeSession(opened.id).catch(() => {});
+      if (show) {
+        await handoffSession(opened.id).catch(() => {});
+        log("Review mode: the window stays open on-screen — inspect it; it self-closes in ~15 min (nothing was sent)");
+      } else {
+        await closeSession(opened.id).catch(() => {});
+      }
 
       const prep = {
         title: opened.title,
@@ -285,6 +300,7 @@ export async function POST(req: Request) {
         fields: opened.fields.map((f) => ({
           id: f.id, type: f.type, label: f.label, required: f.required,
           options: f.options ?? null, nativeId: f.nativeId ?? null, nativeName: f.nativeName ?? null,
+          combobox: f.combobox === true,
         })),
         answers: draft.answers,
         bankStats: draft.stats,

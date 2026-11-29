@@ -496,9 +496,63 @@ export function planWithBank(fields, bank) {
   const answers = {};
   const stats = { banked: 0, prefillReview: 0, planner: 0 };
 
+  // A banked question that matches MULTIPLE fields is ambiguous: either one
+  // fact asked twice, or a structured widget split into parts — the MUI phone
+  // renders country code / area / number as several fields all labeled
+  // "Phone", and the first run filled all four with the full phone string.
+  // The ONE deterministic split we can make: when the shared label is a phone
+  // and the bank holds the full number, cut it on its separators and hand
+  // each part to its box in order — or, when there is one MORE box than parts,
+  // the first box carries the whole number and the parts follow (that shape
+  // is the widget's hidden master input, and the live form validated it).
+  // Anything else routes to the planner.
+  const splitPhoneParts = (value, count) => {
+    const parts = String(value ?? '').trim().split(/[\s()+]+/).filter(Boolean);
+    if (parts.length === count) return parts;
+    if (parts.length + 1 === count) return [String(value ?? '').trim(), ...parts];
+    return null;
+  };
+  // id -> every field that resolved to it (ALL of them, including the first —
+  // a collision list that misses its own first member splits one box short).
+  const byId = new Map();
+  for (const field of fields) {
+    const label = String(field?.label ?? '').trim();
+    if (!label) continue;
+    const hit = lookupQuestion(bank, label);
+    if (hit.status === 'answered' && hit.entry.answer && hit.entry.answer !== 'Not recorded') {
+      const id = questionId(label);
+      const rec = byId.get(id) ?? { fields: [], entry: hit.entry };
+      rec.fields.push(field);
+      byId.set(id, rec);
+    }
+  }
+  const ambiguous = new Map();
+  for (const [id, rec] of byId) if (rec.fields.length > 1) ambiguous.set(id, rec);
+
   for (const field of fields) {
     const label = String(field?.label ?? '').trim();
     if (!label) { plannerFields.push(field); stats.planner += 1; continue; }
+
+    const id = questionId(label);
+    const collision = ambiguous.get(id);
+    if (collision && collision.fields.length >= 1) {
+      // Phone parts: deterministic split of the banked number across the
+      // colliding boxes (country code / area / local), in form order.
+      if (/phone|tel(e|efono)?|mobile|celular/i.test(label) && collision.entry.category === 'contact') {
+        const parts = splitPhoneParts(collision.entry.answer, collision.fields.length);
+        if (parts) {
+          const mine = collision.fields.findIndex((f) => f.id === field.id);
+          if (mine >= 0 && parts[mine] !== undefined) {
+            answers[field.id] = { value: parts[mine], needs_confirmation: false, from_bank: true };
+            stats.banked += 1;
+            continue;
+          }
+        }
+      }
+      plannerFields.push(field);
+      stats.planner += 1;
+      continue;
+    }
 
     const hit = lookupQuestion(bank, label);
     if (hit.status === 'answered' && hit.entry.answer && hit.entry.answer !== 'Not recorded') {

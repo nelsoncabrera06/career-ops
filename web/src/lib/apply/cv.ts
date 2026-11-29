@@ -1,9 +1,34 @@
 import fs from "node:fs";
 import path from "node:path";
+import * as yaml from "js-yaml";
 import { careerOpsRoot, pdfPathStatusForReport, readApplications } from "@/lib/career-ops";
 import { companySlug } from "@/lib/company-slug.mjs";
 import { matchesTailoredCv, sortNewestFirst } from "./cv-match.mjs";
 import { reportNumberFromCell } from "./cv-selection.mjs";
+
+/**
+ * The user's OWN CV, by explicit path: config/profile.yml → application.cv_path.
+ *
+ * "Attach my real CV, not a generated one" is a user-layer preference with a
+ * machine-local path, so it lives in the profile the same way comp targets do.
+ * A missing file is NOT an error here (tolerant, like every profile read): the
+ * caller falls back to the tailored-CV resolution and says so in its log.
+ */
+export function userCvPath(): string | null {
+  try {
+    const file = path.join(careerOpsRoot(), "config", "profile.yml");
+    const doc = yaml.load(fs.readFileSync(file, "utf-8")) as
+      | { application?: { cv_path?: unknown } }
+      | null
+      | undefined;
+    const p = typeof doc?.application?.cv_path === "string" ? doc.application.cv_path.trim() : "";
+    if (!p) return null;
+    if (!/^https?:/i.test(p) && !fs.existsSync(p)) return null;
+    return p;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Locate the tailored CV PDF for an application. When the tracker application

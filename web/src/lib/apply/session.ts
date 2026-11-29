@@ -87,6 +87,31 @@ async function pickFormFrame(page: Page): Promise<{ frame: Frame; form: Extracte
   return best;
 }
 
+/** A combobox's options live in a popup that only renders when the widget is
+ *  opened (MUI Autocomplete, react-select) — the DOM extraction sees an empty
+ *  list, the planner guesses blind, and "3-5 years" ends up in a widget whose
+ *  real options are numbers. Harvest them once, gently: click, read the
+ *  popup's options, Escape. A widget that does not cooperate keeps its empty
+ *  list and the planner's fallback behaves as before. */
+async function harvestComboboxOptions(page: Page, frame: Frame, fields: ApplyField[]): Promise<void> {
+  const combos = fields.filter((f) => f.combobox === true && (!f.options || f.options.length === 0));
+  for (const f of combos) {
+    try {
+      const loc = frame.locator(`[data-co-field="${cssAttr(f.id)}"]`).first();
+      await loc.scrollIntoViewIfNeeded().catch(() => {});
+      await loc.click();
+      await page.waitForTimeout(300);
+      const options = await frame.locator('[role="option"]').allTextContents();
+      const clean = options.map((t) => t.replace(/\s+/g, " ").trim()).filter(Boolean).slice(0, 60);
+      if (clean.length) f.options = clean;
+      await page.keyboard.press("Escape").catch(() => {});
+      await page.waitForTimeout(150);
+    } catch {
+      /* keep the empty list — same behavior as before this harvest existed */
+    }
+  }
+}
+
 /** Enrich generically-extracted fields with an ATS's published schema (clean
  *  labels, correct types, real options) — Greenhouse renders react-select
  *  widgets whose options aren't in the DOM. Matched by native id/name, then label. */
@@ -133,7 +158,10 @@ async function headedBrowser(): Promise<Browser> {
     nb = await chromium.launch({
       channel: "chrome",
       headless: false,
-      args: ["--window-position=-3200,-3200", "--window-size=1280,940"], // off-screen during fill; moved on-screen at handoff
+      // --test-type silences the "unsupported command-line flag" info bar
+      // Chrome shows over Playwright's own --disable-blink-features default —
+      // cosmetic only, nothing about the launch changes.
+      args: ["--window-position=-3200,-3200", "--window-size=1280,940", "--test-type"], // off-screen during fill; moved on-screen at handoff
     });
   } catch {
     // No system Google Chrome → fall back to Playwright's bundled Chromium if
@@ -236,6 +264,7 @@ export async function openSession(url: string, cliId?: string, forceAgent?: bool
     await snap();
   }
   await enrichFromAts(url, form.fields); // clean labels + real options for known ATS (Greenhouse)
+  await harvestComboboxOptions(page, frame, form.fields); // MUI Autocomplete popups render only when opened — read the REAL options once, so the planner picks "4" instead of guessing "3-5 years"
   await snap();
 
   let aiInterpreted = false;
@@ -473,7 +502,12 @@ export async function fillSession(
         });
         await s.page.waitForTimeout(300);
         const esc = value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-        const menu = '.select__menu .select__option, .select__menu-list [role="option"], [class*="menu" i] [role="option"]';
+        // react-select menus AND ARIA popups (MUI Autocomplete renders a
+        // [role=listbox] portal with li[role=option] — and this app even
+        // spells it "list-box", a non-standard hyphen the ARIA selector
+        // would never match).
+        const menu =
+          '.select__menu .select__option, .select__menu-list [role="option"], [class*="menu" i] [role="option"], [role="listbox"] [role="option"], [role="list-box"] [role="option"], li[role="option"]';
         const exact = s.frame.locator(menu).filter({ hasText: new RegExp(`^\\s*${esc}\\s*$`, "i") }).first();
         if (await exact.count()) {
           await exact.click();
@@ -483,8 +517,30 @@ export async function fillSession(
           const partial = s.frame.locator(menu).filter({ hasText: new RegExp(esc, "i") }).first();
           if (await partial.count()) await partial.click();
           else {
-            await s.page.keyboard.press("Escape").catch(() => {});
-            gaveUp = true;
+            // Same fact, the form's wording: the bank says "I haven't graduated
+            // yet", the options say "I haven't graduated college." The typed
+            // text may have FILTERED the target option out of the popup (no
+            // option contains "yet"), so clear the box first — MUI then shows
+            // the full list — and pick the option sharing the most words.
+            await loc.fill("").catch(() => {});
+            await s.page.waitForTimeout(300);
+            const popup = await s.frame.locator(menu).allTextContents().catch(() => [] as string[]);
+            const tokens = (t: string) => new Set(String(t).toLowerCase().match(/[a-z0-9']+/g) ?? []);
+            const want = tokens(value);
+            let best: string | null = null;
+            let bestScore = 1; // at least 2 shared words to act
+            for (const opt of popup) {
+              const shared = [...tokens(opt)].filter((w) => want.has(w)).length;
+              if (shared > bestScore) { bestScore = shared; best = opt.trim(); }
+            }
+            const hit = best
+              ? s.frame.locator(menu).filter({ hasText: new RegExp(`^\\s*${best.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*$`, "i") }).first()
+              : null;
+            if (hit && (await hit.count())) await hit.click();
+            else {
+              await s.page.keyboard.press("Escape").catch(() => {});
+              gaveUp = true;
+            }
           }
         }
       } else if (meta.type === "select") {
@@ -599,6 +655,7 @@ export async function submitSession(id: string): Promise<{
   clicked: string;
   navigated: boolean;
   confirmed: boolean;
+  blockers: string[];
   shot: Buffer | null;
 }> {
   const s = SESSIONS.get(id);
@@ -661,11 +718,32 @@ export async function submitSession(id: string): Promise<{
   // the header "thank you" while a validation toast screams). Errors win ties.
   if (errorish && !navigated) confirmed = false;
 
+  // WHY the click did nothing: a client-validated form scrolls to the first bad
+  // field and renders its message without navigating, so "did not react" alone
+  // left the user hunting. Collect the visible validation texts so the caller
+  // can say exactly what the form is complaining about.
+  const blockers: string[] = [];
+  if (!confirmed) {
+    for (const fr of s.page.frames()) {
+      const msgs = await fr
+        .evaluate(() => {
+          const out: string[] = [];
+          for (const el of Array.from(document.querySelectorAll('[aria-invalid="true"], [role="alert"], .Mui-error, [class*="helper-text" i]'))) {
+            const t = (el.textContent || "").replace(/\s+/g, " ").trim();
+            if (t && t.length > 1 && t.length < 120 && (el as HTMLElement).offsetParent !== null) out.push(t);
+          }
+          return Array.from(new Set(out)).slice(0, 6);
+        })
+        .catch(() => [] as string[]);
+      blockers.push(...msgs);
+    }
+  }
+
   let shot: Buffer | null = null;
   try {
     shot = (await s.page.screenshot({ type: "jpeg", quality: 60 })) as Buffer;
   } catch {
     /* the page may be mid-navigation */
   }
-  return { clicked: clicked.trim().slice(0, 60), navigated, confirmed, shot };
+  return { clicked: clicked.trim().slice(0, 60), navigated, confirmed, blockers, shot };
 }
