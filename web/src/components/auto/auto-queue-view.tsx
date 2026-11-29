@@ -59,6 +59,7 @@ type BuildSummary = {
   mode?: string;
   note?: string;
   added: Entry[];
+  retired?: { id: string; company: string; role: string; reason: string }[];
   held: { row: { company: string; role: string; n?: string }; reason: string }[];
   skipped: { row: { company: string; role: string; n?: string }; reason: string }[];
 };
@@ -393,7 +394,24 @@ export function AutoQueueView({ initial }: { initial: QueueData }) {
                 <span className="font-medium text-brand">+{buildSummary.added.length}</span> a preparar ·{" "}
                 <span className="font-medium text-amber-600 dark:text-amber-400">{buildSummary.held.length}</span> retenidas ·{" "}
                 <span className="font-medium text-muted">{buildSummary.skipped.length}</span> descartadas por política
+                {buildSummary.retired && buildSummary.retired.length > 0 && (
+                  <>
+                    {" · "}
+                    <span className="font-medium text-muted">{buildSummary.retired.length}</span> retiradas (la fila del tracker ya
+                    avanzó)
+                  </>
+                )}
               </p>
+              {buildSummary.retired && buildSummary.retired.length > 0 && (
+                <details className="mt-2">
+                  <summary className="cursor-pointer text-xs text-muted">ver retiradas</summary>
+                  <ul className="mt-2 space-y-1 text-xs text-muted">
+                    {buildSummary.retired.map((r) => (
+                      <li key={r.id}>· {r.company} · {r.role} — {r.reason}</li>
+                    ))}
+                  </ul>
+                </details>
+              )}
               {(buildSummary.held.length > 0 || buildSummary.skipped.length > 0) && (
                 <details className="mt-2">
                   <summary className="cursor-pointer text-xs text-muted">ver razones</summary>

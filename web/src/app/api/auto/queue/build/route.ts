@@ -1,10 +1,10 @@
 import { NextResponse } from "next/server";
 import { careerOpsRoot, readApplications } from "@/lib/career-ops";
-import { planQueue } from "@/lib/auto/plan.mjs";
+import { planQueue, staleActiveEntries } from "@/lib/auto/plan.mjs";
 import { cellUrl } from "@/lib/job-pipeline-link.mjs";
 import {
   readAutoConfig, readQueue, addEntries, budgetCounters, activeUrls,
-  portalOfUrl, readBlacklist, blacklisted, parseScoreCell, localToday,
+  portalOfUrl, readBlacklist, blacklisted, parseScoreCell, localToday, updateEntry,
 } from "@/lib/auto/queue.mjs";
 
 export const runtime = "nodejs";
@@ -72,10 +72,30 @@ export async function POST() {
     })),
   );
 
+  // Retire the zombies BEFORE reporting: an entry whose tracker row left
+  // Evaluated (applied by hand, rejected, discarded) can never be prepared or
+  // sent again, so leaving it in the list misrepresents it as work in progress.
+  const stale = staleActiveEntries(
+    readQueue(root).entries as { id: string; rowN?: string; stage: string }[],
+    readApplications(),
+  );
+  const retired: { id: string; company: string; role: string; reason: string }[] = [];
+  for (const { entry, reason } of stale) {
+    const e = entry as { id: string; company: string; role: string };
+    const updated = await updateEntry(root, e.id, {
+      stage: "discarded",
+      discardedAt: new Date().toISOString(),
+      blocked: "row-moved",
+      error: reason,
+    }).catch(() => null);
+    if (updated) retired.push({ id: e.id, company: e.company, role: e.role, reason });
+  }
+
   return NextResponse.json({
     ok: true,
     mode: "queue",
     added,
+    retired,
     held: plan.held,
     skipped: [
       ...plan.skipped,

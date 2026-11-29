@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DEFAULT_AUTO_CONFIG, normalizeAutoConfig, planQueue } from "../../src/lib/auto/plan.mjs";
+import { DEFAULT_AUTO_CONFIG, normalizeAutoConfig, planQueue, staleActiveEntries } from "../../src/lib/auto/plan.mjs";
 
 const row = (over = {}) => ({
   n: "141",
@@ -161,4 +161,42 @@ test("two tracker rows with the same posting URL prepare once", () => {
   assert.equal(r.prepare.length, 1);
   assert.equal(r.skipped.some((s) => s.row.n === "142"), true);
   assert.equal(same, r.prepare[0].url);
+});
+
+// --- staleActiveEntries: a queued entry whose tracker row moved on ------------
+
+test("an entry whose row is Applied is retired: it can never be sent, so it must not read as pending work", () => {
+  const r = staleActiveEntries(
+    [{ id: "q-1", rowN: "145", stage: "prepared" }],
+    [{ n: "145", status: "Applied" }],
+  );
+  assert.equal(r.length, 1);
+  assert.equal(r[0].entry.id, "q-1");
+  assert.match(r[0].reason, /#145 is Applied/);
+});
+
+test("an entry whose row is still Evaluated stays put", () => {
+  const r = staleActiveEntries(
+    [{ id: "q-1", rowN: "145", stage: "prepared" }],
+    [{ n: "145", status: "Evaluated" }],
+  );
+  assert.deepEqual(r, []);
+});
+
+test("every active stage is eligible for retirement, and terminal stages are not touched", () => {
+  const rows = [{ n: "1", status: "Rejected" }];
+  for (const stage of ["queued", "prepared", "needs-you", "failed", "preparing"]) {
+    assert.equal(staleActiveEntries([{ id: "q", rowN: "1", stage }], rows).length, 1, stage);
+  }
+  for (const stage of ["sent", "discarded"]) {
+    assert.equal(staleActiveEntries([{ id: "q", rowN: "1", stage }], rows).length, 0, stage);
+  }
+});
+
+test("a missing tracker row is a hiccup, not a verdict — the entry is left alone", () => {
+  assert.deepEqual(staleActiveEntries([{ id: "q-1", rowN: "999", stage: "prepared" }], [{ n: "1", status: "Applied" }]), []);
+});
+
+test("an entry with no row number cannot be judged, so it is never retired", () => {
+  assert.deepEqual(staleActiveEntries([{ id: "q-1", rowN: "", stage: "prepared" }], [{ n: "1", status: "Applied" }]), []);
 });

@@ -158,3 +158,41 @@ export function planQueue({ rows, config, counters, queueUrls = [] }) {
 
   return { prepare, held, skipped, budget: { global: budget, byPortal } };
 }
+
+/**
+ * Queue entries whose reason to exist has expired.
+ *
+ * An entry is queued FOR a tracker row that is Evaluated. The moment the row
+ * moves on — you applied by hand, the company rejected you, you discarded it —
+ * the entry is a zombie: prepare and send both refuse it (they re-check the
+ * row), so it cannot be acted on, but it keeps sitting in the list looking like
+ * work in progress. That is exactly what happened to the first real
+ * application: submitted by hand, tracker set to Applied, entry still "active".
+ *
+ * Retiring it is also the double-application guard: a row that already went out
+ * must never be re-prepared, and it will never come back here because the state
+ * is no longer Evaluated.
+ *
+ * Pure over (entries, rows) so the policy is testable without a browser or a
+ * clock. An entry with no rowN, or whose row is missing entirely, is left
+ * ALONE: a tracker hiccup must not silently discard queued work.
+ *
+ * @param {Array<{id: string, rowN?: string, stage: string}>} entries
+ * @param {Array<{n: string, status: string}>} rows
+ * @returns {Array<{entry: object, reason: string}>}
+ */
+export function staleActiveEntries(entries, rows) {
+  const byN = new Map((rows ?? []).map((r) => [String(r?.n ?? ""), r]));
+  const stale = [];
+  for (const entry of entries ?? []) {
+    if (!["queued", "preparing", "prepared", "needs-you", "failed"].includes(String(entry?.stage ?? ""))) continue;
+    const n = String(entry?.rowN ?? "").trim();
+    if (!n) continue;
+    const row = byN.get(n);
+    if (!row) continue;
+    const status = String(row.status ?? "").trim();
+    if (!status || status.toLowerCase() === "evaluated") continue;
+    stale.push({ entry, reason: `tracker row #${n} is ${status} — the queue entry is retired (nothing was sent)` });
+  }
+  return stale;
+}
