@@ -7,7 +7,7 @@ import { openSession, getSession, fillSession, closeSession, handoffSession } fr
 import { resolveTailoredCv, userCvPath } from "@/lib/apply/cv";
 import {
   readAutoConfig, readQueue, updateEntry, budgetCounters,
-  localToday, AUTO_QUEUE_FILE,
+  localToday, AUTO_QUEUE_FILE, portalOfUrl,
 } from "@/lib/auto/queue.mjs";
 
 export const runtime = "nodejs";
@@ -168,7 +168,14 @@ export async function POST(req: Request) {
       let opened: Awaited<ReturnType<typeof openSession>>;
       try {
         log(`Opening ${entry.company} · ${entry.role}`);
-        opened = await openSession(url);
+        // noApplyBtn on the one-click boards: computrabajo / zonajobs / bumeran
+        // apply from a single "Postularme" whose click IS the submission (the
+        // CV is already in the account — that is the whole point of the board).
+        // openSession's reveal click exists to open a form behind an Apply
+        // button; on these boards it would send the application instead, which
+        // is exactly what the approval click is supposed to gate. So the reveal
+        // is disabled there: prepare may describe the page, never apply from it.
+        opened = await openSession(url, undefined, false, portalOfUrl(url) === "navent");
       } catch (err) {
         const m = (err as Error).message || "could not open the page";
         await fail(m, { stage: "failed" });
@@ -176,6 +183,13 @@ export async function POST(req: Request) {
       }
 
       log(`Form: "${opened.title}" · ${opened.fields.length} fields`);
+      if (opened.browser) {
+        log(
+          opened.browser === "attached"
+            ? "Browser: your own (attached over CDP — your sessions are in play)"
+            : "Browser: isolated profile (no sessions — a login wall here means: run `node web/scripts/open-debug-browser.mjs`)",
+        );
+      }
       emit({ t: "session", title: opened.title, fields: opened.fields.length });
       if (show) {
         await handoffSession(opened.id).catch(() => {});
@@ -219,6 +233,53 @@ export async function POST(req: Request) {
           `The form's field labels are unreadable (${unreadableCount}/${opened.fields.length} invisible) — the planner would draft blind. Use the assisted flow (your extension) for this one.`,
           { stage: "needs-you", blocked: "form-labels-unreadable" },
         );
+        return;
+      }
+
+      // ── 1b. one-click boards ──────────────────────────────────────────
+      // No form because the account already holds the CV: the application IS
+      // the button. The honest payload is the button's name — NOT a fake field
+      // list built from the site's own search box (that is what a "prepared"
+      // entry for computrabajo showed before this branch existed).
+      if (opened.oneClick) {
+        if (show) {
+          await handoffSession(opened.id).catch(() => {});
+          log("Window on-screen — the apply button is there for you to see");
+        }
+        const shotDir = path.join(root, ".career-ops-web", "auto");
+        const shotRel = path.join(".career-ops-web", "auto", `${entry.id}.jpg`);
+        try {
+          const s = getSession(opened.id);
+          if (s) {
+            fs.mkdirSync(shotDir, { recursive: true });
+            fs.writeFileSync(path.join(root, shotRel), await s.page.screenshot({ type: "jpeg", quality: 60 }));
+          }
+        } catch (err) {
+          log(`⚠ screenshot failed: ${(err as Error).message}`);
+        }
+        const prep = {
+          kind: "one-click",
+          cta: opened.oneClick,
+          title: opened.title,
+          sessionId: opened.id,
+          fieldCount: 0,
+          fields: [],
+          answers: {},
+          bankStats: { banked: 0, prefillReview: 0, planner: 0 },
+          plannerUsed: false,
+          truncated: false,
+          pendingNew: 0,
+          issues: [],
+          fillSteps: [],
+          cvAttached: false,
+          cvPath: null,
+          screenshot: shotRel,
+          preparedAt: new Date().toISOString(),
+        };
+        const updated = await updateEntry(root, id, { stage: "prepared", prep, blocked: null, error: null });
+        log(`Sin formulario — este portal se aplica con el botón «${opened.oneClick}». Nada se envió.`);
+        emit({ t: "done", entry: updated });
+        controller.close();
         return;
       }
 

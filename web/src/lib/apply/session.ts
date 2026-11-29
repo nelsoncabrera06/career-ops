@@ -1,4 +1,7 @@
 import { chromium, type Browser, type BrowserContext, type Page, type Frame, type Response } from "playwright-core";
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { extractForm, type ApplyField, type ExtractedForm } from "./extract";
 import { parseGreenhouse, fetchGreenhouseSchema } from "./greenhouse";
 import { statusBlock, dismissConsent, tryApplyTrigger, dropNewTabs, classifyEmpty, captchaWarning, multiStepInfo, verifyFill, type ApplyIssue } from "./diagnose";
@@ -138,7 +141,7 @@ async function enrichFromAts(url: string, fields: ApplyField[]): Promise<void> {
 // so we can: extract → (user verifies pre-filled answers) → FILL the real form →
 // bringToFront() for the human to submit it themselves. Headed (channel:chrome) =
 // the user's own Chrome on their residential IP (best ATS success); never submits.
-type Session = { id: string; url: string; title: string; fields: ApplyField[]; context: BrowserContext; page: Page; frame: Frame; createdAt: number; formShot?: string };
+type Session = { id: string; url: string; title: string; fields: ApplyField[]; context: BrowserContext; page: Page; frame: Frame; createdAt: number; formShot?: string; attached?: boolean };
 
 declare global {
   // eslint-disable-next-line no-var
@@ -146,9 +149,88 @@ declare global {
   // eslint-disable-next-line no-var
   var __coHeadedBrowser: Browser | undefined;
   // eslint-disable-next-line no-var
+  var __coCdpBrowser: Browser | undefined;
+  // eslint-disable-next-line no-var
   var __coIdleTimer: ReturnType<typeof setTimeout> | undefined;
 }
 const SESSIONS: Map<string, Session> = (globalThis.__coApplySessions ??= new Map());
+
+// ── the user's OWN browser (sessions included) ──────────────────────────────
+//
+// Some boards (computrabajo, Indeed, LinkedIn) apply with a single button
+// BECAUSE the account already holds your CV — there is no form to fill, only a
+// session to be inside. An isolated Playwright profile can never be that: it is
+// a brand-new browser with no cookies, so the first wall is a login. The fork
+// therefore prefers the user's own browser when one is reachable over the
+// DevTools protocol, and falls back to the isolated profile when it is not.
+//
+// The user launches it once, with a DEDICATED profile directory:
+//
+//     node web/scripts/open-debug-browser.mjs        # Edge, or --chrome
+//
+// Chromium 136+ refuses --remote-debugging-port on the default user-data-dir
+// (a real security fix, not a bug to work around), so the dedicated directory
+// is where you log into whatever boards you use. That login lives in the
+// directory, so it survives restarts: log in once, ever.
+//
+// CAREER_OPS_BROWSER_CDP overrides the endpoint (default http://127.0.0.1:9222).
+//
+// Attached sessions NEVER close their context: that context IS the user's
+// browser. Only the tab this session opened is closed.
+const CDP_ENV = "CAREER_OPS_BROWSER_CDP";
+const DEFAULT_CDP = "http://127.0.0.1:9222";
+
+async function cdpBrowser(): Promise<Browser | null> {
+  const cached = globalThis.__coCdpBrowser;
+  if (cached?.isConnected()) return cached;
+  globalThis.__coCdpBrowser = undefined;
+  const endpoint = (process.env[CDP_ENV] ?? "").trim() || DEFAULT_CDP;
+  try {
+    // Probe first: connectOverCDP on a dead port throws a 30s-ish connect
+    // error, and this runs on the critical path of every prepare.
+    const res = await fetch(`${endpoint.replace(/\/$/, "")}/json/version`, { signal: AbortSignal.timeout(800) });
+    if (!res.ok) return null;
+    const b = await chromium.connectOverCDP(endpoint, { timeout: 5000 });
+    globalThis.__coCdpBrowser = b;
+    return b;
+  } catch {
+    return null;
+  }
+}
+
+/** OPENING THE BROWSER IS THE APP'S JOB, not the user's click. The whole point
+ *  of the attached profile is that a login survives; asking the human to launch
+ *  a browser first would put that back in their lap. So when no endpoint
+ *  answers, launch the debug browser ourselves (same dedicated profile, so the
+ *  sessions are still there), wait for the port, and attach.
+ *
+ *  Opt out with CAREER_OPS_BROWSER_LAUNCH=0 — a user who wants to manage the
+ *  browser themselves keeps that right. */
+async function ensureBrowser(): Promise<Browser | null> {
+  const direct = await cdpBrowser();
+  if (direct) return direct;
+  if ((process.env.CAREER_OPS_BROWSER_LAUNCH ?? "").trim() === "0") return null;
+
+  const scripts = [
+    join(process.cwd(), "scripts", "open-debug-browser.mjs"),
+    join(process.cwd(), "web", "scripts", "open-debug-browser.mjs"),
+  ];
+  const script = scripts.find((p) => existsSync(p));
+  if (!script) return null;
+  try {
+    const child = spawn(process.execPath, [script], { detached: true, stdio: "ignore" });
+    child.unref();
+  } catch {
+    return null;
+  }
+  // First run of a fresh profile can take a few seconds (first-run setup).
+  for (let i = 0; i < 48; i++) {
+    await new Promise((r) => setTimeout(r, 250));
+    const b = await cdpBrowser();
+    if (b) return b;
+  }
+  return null;
+}
 
 async function headedBrowser(): Promise<Browser> {
   const b = globalThis.__coHeadedBrowser;
@@ -204,15 +286,57 @@ async function nudgeScroll(page: Page): Promise<void> {
   await page.evaluate(() => window.scrollTo(0, 0)).catch(() => {});
 }
 
-export async function openSession(url: string, cliId?: string, forceAgent?: boolean, noApplyBtn?: boolean): Promise<{ id: string; title: string; fields: ApplyField[]; shots: string[]; issues: ApplyIssue[]; needsDrive?: boolean }> {
+/** A control whose click SENDS the application — the shape of every one-click
+ *  board (computrabajo "Postularme", zonajobs/bumerán the same, some ATS a bare
+ *  "Apply"). Deliberately a closed list: guessing "this button looks submit-ish"
+ *  is how an automation applies to the wrong thing. */
+const APPLY_CTA_RE = /^(postularme|postular( a esta oferta|me|me ahora)?|inscribirme|inscribir(me| a la oferta)?|aplicar( ahora| a la oferta|me)?|apply( now| for this (job|role|position))?|solicitar( este empleo| empleo| esta vacante)?|enviar( mi)? cv|enviar( mi)? postulaci[oó]n|me interesa|quiero postularme|send application)$/i;
+/** Anything that must never be mistaken for it: navigation, consent, account. */
+const NOT_APPLY_RE = /buscar|search|cookie|acept|login|ingres|registr|crear cv|guardar|compartir|denunciar|seguir|cerrar|volver|empresa|salario|reclutador|publica|favorit|guardad|oculta/i;
+
+/** Find the board's apply control, if the page has one. Returns the label so
+ *  the queue can SHOW it ("este portal se aplica con «Postularme»") instead of
+ *  pretending there is a form to fill. */
+async function findApplyCta(page: Page): Promise<{ text: string; count: number } | null> {
+  for (const fr of page.frames()) {
+    const hits = await fr
+      .evaluate(
+        ({ applySrc, notSrc }) => {
+          const APPLY = new RegExp(applySrc, "i");
+          const NOT = new RegExp(notSrc, "i");
+          const out: string[] = [];
+          for (const el of Array.from(document.querySelectorAll("button, a, input[type=submit]"))) {
+            const t = (((el as HTMLElement).innerText || (el as HTMLInputElement).value) ?? "").replace(/\s+/g, " ").trim();
+            if (!t || t.length > 40 || NOT.test(t) || !APPLY.test(t)) continue;
+            if ((el as HTMLElement).offsetParent === null) continue;
+            if (el.closest('header, nav, footer, [class*="cookie" i], [class*="consent" i]')) continue;
+            out.push(t);
+          }
+          return out;
+        },
+        { applySrc: APPLY_CTA_RE.source, notSrc: NOT_APPLY_RE.source },
+      )
+      .catch(() => [] as string[]);
+    if (hits.length) return { text: hits[0], count: hits.length };
+  }
+  return null;
+}
+
+export async function openSession(url: string, cliId?: string, forceAgent?: boolean, noApplyBtn?: boolean): Promise<{ id: string; title: string; fields: ApplyField[]; shots: string[]; issues: ApplyIssue[]; needsDrive?: boolean; oneClick?: string; browser?: "attached" | "isolated" }> {
   prune();
   if (globalThis.__coIdleTimer) clearTimeout(globalThis.__coIdleTimer); // someone's active
-  const browser = await headedBrowser();
-  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
-  context.setDefaultTimeout(8000); // no single action hangs the whole open/fill
+  // The user's own browser when one is reachable (its sessions are the point);
+  // the isolated profile otherwise. `attached` travels with the session because
+  // it changes what closing means: a tab, never a context we do not own.
+  const attachedBrowser = await ensureBrowser();
+  const browser = attachedBrowser ?? (await headedBrowser());
+  const attached = attachedBrowser != null;
+  const context = attached ? (browser.contexts()[0] ?? (await browser.newContext())) : await browser.newContext({ viewport: { width: 1280, height: 900 } });
   const page = await context.newPage();
+  page.setDefaultTimeout(8000); // no single action hangs the whole open/fill
   const abort = async (msg: string): Promise<never> => {
-    await context.close().catch(() => {});
+    if (attached) await page.close().catch(() => {});
+    else await context.close().catch(() => {});
     if (SESSIONS.size === 0) scheduleIdleClose();
     throw new Error(msg);
   };
@@ -267,6 +391,25 @@ export async function openSession(url: string, cliId?: string, forceAgent?: bool
   await harvestComboboxOptions(page, frame, form.fields); // MUI Autocomplete popups render only when opened — read the REAL options once, so the planner picks "4" instead of guessing "3-5 years"
   await snap();
 
+  // The site's own chrome is not an application form. Pages that carry an
+  // explicit apply button but none of a real form's signals (no email, no file,
+  // no name/résumé/LinkedIn question) are one-click boards — the search box and
+  // the legal checkboxes are not questions about the candidate. This runs BEFORE
+  // the form heuristics, because "5 fields, some of them text" was enough for
+  // looksLikeApplicationForm to call computrabajo's search box a form.
+  const asOneClick = (cta: { text: string }) => {
+    const id = `apply-${crypto.randomUUID()}`;
+    SESSIONS.set(id, { id, url, title: form.title, fields: [], context, page, frame, createdAt: Date.now(), formShot: shots[shots.length - 1], attached });
+    return { id, title: form.title, fields: [] as ApplyField[], shots, issues: [] as ApplyIssue[], oneClick: cta.text, browser: (attached ? "attached" : "isolated") as "attached" | "isolated" };
+  };
+  const hasAppishSignal = form.fields.some(
+    (f) => f.type === "file" || f.type === "email" || /e-?mail|phone|tel[eé]fono|first name|last name|full name|nombre|apellido|r[eé]sum[eé]|\bcv\b|cover letter|linkedin|github|portfolio/i.test(f.label || ""),
+  );
+  if (!hasAppishSignal) {
+    const cta = await findApplyCta(page);
+    if (cta) return asOneClick(cta);
+  }
+
   let aiInterpreted = false;
   // Whether the user's CLI was actually LAUNCHED over the form, as reported by
   // the interpreter. Kept apart from aiInterpreted: a launched agent can come
@@ -295,6 +438,17 @@ export async function openSession(url: string, cliId?: string, forceAgent?: bool
   //    A challenge/login/listing/expired/Workday page has no form to interpret,
   //    so we abort directly with the right message (no wasted AI run).
   if (!aiInterpreted && !looksLikeApplicationForm(form)) {
+    // One-click board: the posting has no form because the account already
+    // holds the CV — the application IS a button. Report the button and keep
+    // the session open; pressing it is the approval click's job, never the
+    // prepare's.
+    const cta = await findApplyCta(page);
+    if (cta) {
+      const id = `apply-${crypto.randomUUID()}`;
+      const title = form.title || (await page.title().catch(() => "")) || "Application";
+      SESSIONS.set(id, { id, url, title, fields: [], context, page, frame, createdAt: Date.now(), formShot: shots[shots.length - 1], attached });
+      return { id, title, fields: [], shots, issues: [], oneClick: cta.text, browser: attached ? "attached" : "isolated" };
+    }
     const why = await classifyEmpty(page, url);
     // Driveable (controls present, not a hard block) + we have an agent → KEEP the
     // session open and hand off to the STREAMED drive route, so the user watches
@@ -302,8 +456,8 @@ export async function openSession(url: string, cliId?: string, forceAgent?: bool
     if (cliId && why.code === "no-form") {
       const id = `apply-${crypto.randomUUID()}`;
       const title = form.title || (await page.title().catch(() => "")) || "Application";
-      SESSIONS.set(id, { id, url, title, fields: [], context, page, frame, createdAt: Date.now(), formShot: shots[shots.length - 1] });
-      return { id, title, fields: [], shots, issues: [], needsDrive: true };
+      SESSIONS.set(id, { id, url, title, fields: [], context, page, frame, createdAt: Date.now(), formShot: shots[shots.length - 1], attached });
+      return { id, title, fields: [], shots, issues: [], needsDrive: true, browser: attached ? "attached" : "isolated" };
     }
     return abort(why.message);
   }
@@ -328,8 +482,8 @@ export async function openSession(url: string, cliId?: string, forceAgent?: bool
   if (unlabeled > 0) issues.push({ level: "warn", code: "unlabeled-fields", message: `${unlabeled} field${unlabeled > 1 ? "s" : ""} couldn't be labelled cleanly — double-check ${unlabeled > 1 ? "them" : "it"} before submitting.` });
 
   const id = `apply-${crypto.randomUUID()}`;
-  SESSIONS.set(id, { id, url, title: form.title, fields: form.fields, context, page, frame, createdAt: Date.now(), formShot: shots[shots.length - 1] });
-  return { id, title: form.title, fields: form.fields, shots, issues };
+  SESSIONS.set(id, { id, url, title: form.title, fields: form.fields, context, page, frame, createdAt: Date.now(), formShot: shots[shots.length - 1], attached });
+  return { id, title: form.title, fields: form.fields, shots, issues, browser: attached ? "attached" : "isolated" };
 }
 
 export function getSession(id: string): Session | undefined {
@@ -337,17 +491,20 @@ export function getSession(id: string): Session | undefined {
 }
 
 /** Open a bare headed page on a URL (for the agentic drive loop / validation),
- *  without the full extract pipeline. Caller must close the context. */
-export async function newDrivePage(url: string): Promise<{ page: Page; context: BrowserContext }> {
+ *  without the full extract pipeline. Caller must close the context — or just
+ *  the page when `attached`, which is the user's own browser. */
+export async function newDrivePage(url: string): Promise<{ page: Page; context: BrowserContext; attached: boolean }> {
   if (globalThis.__coIdleTimer) clearTimeout(globalThis.__coIdleTimer);
-  const browser = await headedBrowser();
-  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
-  context.setDefaultTimeout(8000);
+  const attachedBrowser = await ensureBrowser();
+  const browser = attachedBrowser ?? (await headedBrowser());
+  const attached = attachedBrowser != null;
+  const context = attached ? (browser.contexts()[0] ?? (await browser.newContext())) : await browser.newContext({ viewport: { width: 1280, height: 900 } });
   const page = await context.newPage();
+  page.setDefaultTimeout(8000);
   await gotoResilient(page, url);
   await dismissConsent(page).catch(() => {});
   await page.waitForTimeout(1000);
-  return { page, context };
+  return { page, context, attached };
 }
 
 /** Extract+enrich the current page (used after the drive loop reaches a form). */
@@ -406,7 +563,9 @@ export async function finalizeDrivenSession(id: string, cliId?: string): Promise
 export async function closeSession(id: string): Promise<void> {
   const s = SESSIONS.get(id);
   SESSIONS.delete(id);
-  await s?.context.close().catch(() => {});
+  // Attached = the user's own browser: close OUR tab, never their context.
+  if (s?.attached) await s.page.close().catch(() => {});
+  else await s?.context.close().catch(() => {});
   if (SESSIONS.size === 0) scheduleIdleClose();
 }
 
@@ -612,6 +771,12 @@ export async function fillSession(
 export async function handoffSession(id: string): Promise<void> {
   const s = SESSIONS.get(id);
   if (!s) throw new Error("apply session not found");
+  // Attached sessions already live in the user's own window, on-screen: moving
+  // THAT window would yank whatever else they had open. Just raise the tab.
+  if (s.attached) {
+    await s.page.bringToFront().catch(() => {});
+    return;
+  }
   try {
     const cdp = await s.context.newCDPSession(s.page);
     const { windowId } = (await cdp.send("Browser.getWindowForTarget")) as { windowId: number };
@@ -651,6 +816,106 @@ const SUBMIT_ERROR_RE = /required|please (fill|complete|provide|select)|error|in
  * @param {string} id session id
  * @returns {Promise<{clicked: string; navigated: boolean; confirmed: boolean; shot: Buffer | null}>}
  */
+/** The one-click board's submit. Same contract as submitSession: a deterministic
+ *  click on the control the human approved, evidence required before anything
+ *  is recorded, and honest reporting when the board disagrees.
+ *
+ *  Two clicks at most, not "retry until it works": these boards open a
+ *  confirmation dialog with the SAME label ("Postularme" → "¿Postularte?" →
+ *  "Postularme"), so a second pass is the dialog, not a retry. Anything beyond
+ *  that is left to the human.
+ *
+ *  @returns {{clicked: string; navigated: boolean; confirmed: boolean; blockers: string[]; shot: Buffer | null}}
+ */
+export async function clickApplyCta(id: string): Promise<{
+  clicked: string;
+  navigated: boolean;
+  confirmed: boolean;
+  blockers: string[];
+  shot: Buffer | null;
+}> {
+  const s = SESSIONS.get(id);
+  if (!s) throw new Error("apply session not found");
+  const startPath = (() => {
+    try {
+      return new URL(s.page.url()).pathname;
+    } catch {
+      return s.page.url();
+    }
+  })();
+
+  const APPLIED_RE =
+    /postulaci[oó]n (enviada|realizada|recibida|exitosa)|te has postulado|ya te postulaste|postulado con [eé]xito|has aplicado|gracias por (postular|aplicar|tu postulaci)|application (was |has been )?(sent|submitted|received)/i;
+
+  let clicked = "";
+  let applied = false;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const cta = await findApplyCta(s.page);
+    if (!cta) break;
+    const esc = cta.text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    let hit = false;
+    for (const fr of s.page.frames()) {
+      const loc = fr.locator('button, a, input[type="submit"]').filter({ hasText: new RegExp(`^\\s*${esc}\\s*$`, "i") }).first();
+      if (await loc.count().catch(() => 0)) {
+        await loc.click({ timeout: 10_000 }).catch(() => {});
+        hit = true;
+        break;
+      }
+    }
+    if (!hit) break;
+    clicked = cta.text;
+    await s.page.waitForTimeout(3_000).catch(() => {});
+    const text = await s.page.textContent("body").catch(() => "");
+    if (text && APPLIED_RE.test(text)) {
+      applied = true;
+      break;
+    }
+  }
+
+  const endPath = (() => {
+    try {
+      return new URL(s.page.url()).pathname;
+    } catch {
+      return s.page.url();
+    }
+  })();
+  const navigated = endPath !== startPath;
+
+  // A board that removes the button after the click and shows no success copy
+  // still had something happen; say so as "unconfirmed", never as sent.
+  const blockers: string[] = [];
+  let confirmed = applied;
+  if (!confirmed) {
+    const stillThere = Boolean(await findApplyCta(s.page));
+    if (!stillThere && !navigated) {
+      confirmed = true; // the CTA vanished: the board accepted it
+    } else if (stillThere) {
+      blockers.push(`the «${clicked || "apply"}» button is still on the page`);
+    }
+    for (const fr of s.page.frames()) {
+      const msgs = await fr
+        .evaluate(() => {
+          const out: string[] = [];
+          for (const el of Array.from(document.querySelectorAll('[role="alert"], [aria-invalid="true"], [class*="error" i]'))) {
+            const t = (el.textContent || "").replace(/\s+/g, " ").trim();
+            if (t && t.length > 2 && t.length < 120 && (el as HTMLElement).offsetParent !== null) out.push(t);
+          }
+          return Array.from(new Set(out)).slice(0, 4);
+        })
+        .catch(() => [] as string[]);
+      blockers.push(...msgs);
+    }
+  }
+
+  let shot: Buffer | null = null;
+  try {
+    shot = (await s.page.screenshot({ type: "jpeg", quality: 60 })) as Buffer;
+  } catch {
+    /* the page may be mid-navigation */
+  }
+  return { clicked: clicked || "apply", navigated, confirmed, blockers, shot };
+}
+
 export async function submitSession(id: string): Promise<{
   clicked: string;
   navigated: boolean;

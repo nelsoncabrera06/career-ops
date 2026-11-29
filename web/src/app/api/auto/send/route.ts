@@ -4,7 +4,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { careerOpsRoot, readApplications, rootScript } from "@/lib/career-ops";
 import { cellUrl } from "@/lib/job-pipeline-link.mjs";
-import { openSession, getSession, fillSession, closeSession, handoffSession, submitSession } from "@/lib/apply/session";
+import { openSession, getSession, fillSession, closeSession, handoffSession, submitSession, clickApplyCta } from "@/lib/apply/session";
 import { matchAnswers, readableLabel } from "@/lib/auto/send-match.mjs";
 import { readAutoConfig, readQueue, updateEntry, budgetCounters, localToday } from "@/lib/auto/queue.mjs";
 
@@ -50,6 +50,7 @@ type QueueEntry = {
   id: string; company: string; role: string; url: string; portal: string | null;
   rowN: string; score: number | null; stage: string;
   prep: null | {
+    kind?: "form" | "one-click"; cta?: string;
     title: string; sessionId?: string; fieldCount: number; fields: PrepField[];
     answers: Record<string, DraftAnswer>; cvPath: string | null;
   };
@@ -163,16 +164,11 @@ export async function POST(req: Request) {
       }
 
       // Re-use the live review session if it is still open on-screen; otherwise
-      // re-open and re-fill deterministically from the approved payload.
-      const existing = prep.sessionId ? getSession(prep.sessionId) : undefined;
-      if (existing) {
-        log(`Using live open window (${existing.id}) — clicking submit directly`);
-        try {
-          await handoffSession(existing.id);
-        } catch {
-          /* ignore */
-        }
-        const result = await submitSession(existing.id);
+      // The tail every approved click shares: evidence first, then the "sent"
+      // verdict (earned, never assumed), then the tracker through the canonical
+      // writer. Three callers — the live review window, the re-opened form and
+      // the one-click board — so it lives in one place.
+      const recordSent = async (result: { clicked: string; navigated: boolean; confirmed: boolean; blockers?: string[]; shot: Buffer | null }) => {
         const shotRel = path.join(".career-ops-web", "auto", `${entry.id}-sent.jpg`);
         if (result.shot) {
           try {
@@ -183,9 +179,17 @@ export async function POST(req: Request) {
           }
         }
         if (!result.confirmed) {
+          // Never mark sent without evidence. The window stays on-screen so the
+          // human can finish by hand if the application is real.
+          try {
+            if (session) await handoffSession(session.id);
+          } catch {
+            /* ignore */
+          }
+          const flagged = (result.blockers ?? []).length ? ` — it flagged: ${(result.blockers ?? []).slice(0, 4).join(" / ")}` : "";
           const why = result.navigated
-            ? "The form moved but no confirmation was found — verify in the window (nothing was marked sent)."
-            : `The form did not react to the submit click${result.blockers.length ? ` — it flagged: ${result.blockers.slice(0, 4).join(" / ")}` : ""} — finish it in the window by hand.`;
+            ? "The page moved but no confirmation was found — verify in the window (nothing was marked sent)."
+            : `The page did not confirm the application${flagged} — finish it in the window by hand.`;
           await finish("needs-you", { stage: "needs-you", blocked: result.navigated ? "no-confirmation" : "no-reaction" }, why);
           return;
         }
@@ -227,9 +231,37 @@ export async function POST(req: Request) {
           blocked: null,
           submit: { clicked: result.clicked, navigated: result.navigated, confirmed: result.confirmed, shot: shotRel, sentAt: new Date().toISOString() },
         });
-        log(`SENT ✔ (${result.clicked}) — confirmation detected, evidence at ${shotRel}`);
+        log(`SENT ✔ (${result.clicked}) — evidence at ${shotRel}`);
         emit({ t: "done", entry: updated });
         controller.close();
+      };
+
+      let session: { id: string } | null = null;
+
+      // ── 0. one-click board: there is no form to re-fill ────────────────
+      // The approval click IS the button. Same evidence rule: a click the board
+      // does not confirm lands in needs-you, never in "sent".
+      if (prep.kind === "one-click") {
+        const live = prep.sessionId ? getSession(prep.sessionId) : undefined;
+        const opened = live ?? (await openSession(url, undefined, false, true));
+        session = opened;
+        log(`Clicking «${prep.cta ?? "apply"}» — the approval you gave`);
+        const result = await clickApplyCta(opened.id);
+        await recordSent(result);
+        return;
+      }
+      // re-open and re-fill deterministically from the approved payload.
+      const existing = prep.sessionId ? getSession(prep.sessionId) : undefined;
+      if (existing) {
+        session = existing;
+        log(`Using live open window (${existing.id}) — clicking submit directly`);
+        try {
+          await handoffSession(existing.id);
+        } catch {
+          /* ignore */
+        }
+        const result = await submitSession(existing.id);
+        await recordSent(result);
         return;
       }
 
@@ -308,78 +340,8 @@ export async function POST(req: Request) {
         const result = await submitSession(opened.id);
 
         // ── 5. earn the "sent" ──────────────────────────────────────────
-        const shotRel = path.join(".career-ops-web", "auto", `${entry.id}-sent.jpg`);
-        if (result.shot) {
-          try {
-            fs.mkdirSync(path.join(root, ".career-ops-web", "auto"), { recursive: true });
-            fs.writeFileSync(path.join(root, shotRel), result.shot);
-          } catch {
-            /* best-effort evidence */
-          }
-        }
+        await recordSent(result);
 
-        if (!result.confirmed) {
-          // Never mark sent without evidence. The window is on-screen with the
-          // form already filled — the human finishes by hand if it is real.
-          try {
-            await handoffSession(opened.id);
-          } catch {
-            /* ignore */
-          }
-          const why = result.navigated
-            ? "The form moved but no confirmation was found — verify in the window (nothing was marked sent)."
-            : `The form did not react to the submit click${result.blockers.length ? ` — it flagged: ${result.blockers.slice(0, 4).join(" / ")}` : ""} — finish it in the window by hand.`;
-          await finish("needs-you", { stage: "needs-you", blocked: result.navigated ? "no-confirmation" : "no-reaction" }, why);
-          return;
-        }
-
-        // ── 6. confirmed: tracker Applied (the canonical writer), then the
-        // queue records the evidence. set-status.mjs's own hook seeds the
-        // follow-up on the transition into Applied.
-        const statusScript = rootScript("set-status");
-        if (statusScript) {
-          try {
-            const requested = Number(process.env.CAREER_OPS_TRACKER_LOCK_TIMEOUT_MS);
-            const env = {
-              ...process.env,
-              CAREER_OPS_ROOT: root,
-              CAREER_OPS_TRACKER_LOCK_TIMEOUT_MS: String(
-                Number.isFinite(requested) && requested > 0 ? Math.min(requested, LOCK_WAIT_CEILING_MS) : 10_000,
-              ),
-            };
-            await execFileAsync(
-              process.execPath,
-              [statusScript, "--row", entry.rowN, "Applied", "--source", "web", "--note", "sent via auto-apply queue", "--json"],
-              { cwd: path.dirname(statusScript), env, timeout: 60_000, maxBuffer: 2_000_000 },
-            );
-            log(`Tracker row #${entry.rowN} → Applied (follow-up seeded by the status hook)`);
-          } catch (err) {
-            // The application WENT OUT — the tracker write failing must not
-            // undo it. Record everything and surface it loudly.
-            const msg = (err as Error).message;
-            log(`⚠ application sent, but the tracker write failed: ${msg}`);
-            const updated = await updateEntry(root, id, {
-              stage: "sent",
-              sentAt: new Date().toISOString(),
-              submit: { clicked: result.clicked, navigated: result.navigated, confirmed: result.confirmed, shot: shotRel, sentAt: new Date().toISOString() },
-              error: `sent — but the tracker row did not move to Applied: ${msg.slice(0, 120)}`,
-            });
-            emit({ t: "done", entry: updated });
-            controller.close();
-            return;
-          }
-        }
-
-        const updated = await updateEntry(root, id, {
-          stage: "sent",
-          sentAt: new Date().toISOString(),
-          error: null,
-          blocked: null,
-          submit: { clicked: result.clicked, navigated: result.navigated, confirmed: result.confirmed, shot: shotRel, sentAt: new Date().toISOString() },
-        });
-        log(`SENT ✔ (${result.clicked}) — confirmation detected, evidence at ${shotRel}`);
-        emit({ t: "done", entry: updated });
-        controller.close();
       } catch (err) {
         const m = (err as Error).message || "send failed";
         await updateEntry(root, id, { stage: "failed", error: m }).catch(() => {});

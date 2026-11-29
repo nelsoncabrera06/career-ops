@@ -26,6 +26,8 @@ export type Entry = {
   stage: string;
   attempts: number;
   prep: null | {
+    kind?: "form" | "one-click";
+    cta?: string;
     title: string;
     fieldCount: number;
     answers: Record<string, DraftAnswer>;
@@ -519,11 +521,20 @@ export function AutoQueueView({ initial }: { initial: QueueData }) {
                 <div className="border-t border-border">
                   <details className="group">
                     <summary className="cursor-pointer select-none px-4 py-2 text-xs text-muted hover:text-foreground">
-                      revisar payload · {Object.keys(entry.prep.answers).length} respuestas ·{" "}
-                      {entry.prep.bankStats.banked + entry.prep.bankStats.prefillReview} del banco
-                      {entry.prep.cvAttached ? " · CV adjuntado" : " · sin CV"}
+                      {entry.prep.kind === "one-click" ? (
+                        <>
+                          sin formulario · este portal se aplica con el botón «{entry.prep.cta}»
+                        </>
+                      ) : (
+                        <>
+                          revisar payload · {Object.keys(entry.prep.answers).length} respuestas ·{" "}
+                          {entry.prep.bankStats.banked + entry.prep.bankStats.prefillReview} del banco
+                          {entry.prep.cvAttached ? " · CV adjuntado" : " · sin CV"}
+                        </>
+                      )}
                     </summary>
                     <div className="grid gap-4 px-4 pb-4 sm:grid-cols-[1fr_320px]">
+                      {entry.prep.kind !== "one-click" && (
                       <div className="overflow-hidden rounded-xl border border-border">
                         <table className="w-full text-left text-xs">
                           <tbody>
@@ -547,6 +558,14 @@ export function AutoQueueView({ initial }: { initial: QueueData }) {
                           </tbody>
                         </table>
                       </div>
+                      )}
+                      {entry.prep.kind === "one-click" && (
+                        <p className="text-xs text-muted">
+                          Este portal no tiene formulario: tu CV ya está en tu cuenta y la postulación es un solo botón.
+                          <span className="text-foreground"> Enviar lo aprieta por vos</span> — y si el portal no lo confirma,
+                          la ventana queda abierta en vez de marcarlo como enviado.
+                        </p>
+                      )}
                       {entry.prep.screenshot && (
                         // eslint-disable-next-line @next/next/no-img-element
                         <img
