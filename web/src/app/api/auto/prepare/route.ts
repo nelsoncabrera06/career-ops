@@ -3,7 +3,8 @@ import path from "node:path";
 import { careerOpsRoot, readApplications } from "@/lib/career-ops";
 import { cellUrl } from "@/lib/job-pipeline-link.mjs";
 import { draftWithBank } from "@/lib/apply/draft-with-bank";
-import { openSession, getSession, fillSession, closeSession, handoffSession } from "@/lib/apply/session";
+import { openSession, getSession, fillSession, closeSession, handoffSession, extractCurrent, isApplicationFormFn, finalizeDrivenSession } from "@/lib/apply/session";
+import { driveSession } from "@/lib/apply/drive";
 import { resolveTailoredCv, userCvPath } from "@/lib/apply/cv";
 import {
   readAutoConfig, readQueue, updateEntry, budgetCounters,
@@ -183,6 +184,11 @@ export async function POST(req: Request) {
       }
 
       log(`Form: "${opened.title}" · ${opened.fields.length} fields`);
+      // The form we will actually fill. openSession's answer, unless the drive
+      // loop below reaches a better one (then it is the driven form).
+      let fields = opened.fields;
+      let formTitle = opened.title;
+      let drivenIssues: typeof opened.issues = [];
       if (opened.browser) {
         log(
           opened.browser === "attached"
@@ -214,11 +220,65 @@ export async function POST(req: Request) {
       }
 
       if (opened.needsDrive) {
-        await closeSession(opened.id).catch(() => {});
-        await fail("No form found by the extractor — use the assisted flow (extension or /apply) for this one.", {
-          stage: "needs-you", blocked: "needs-drive",
-        });
-        return;
+        // The page is not a form YET, but an agent can get there. openSession
+        // already followed up to two apply hops; past that, this is the case it
+        // was built to hand over — and handing it back to the human ("use the
+        // assisted flow") is what made a two-hop posting look like a dead end.
+        // The drive loop reads a ref-tagged snapshot, picks ONE action, and WE
+        // execute it: the vocabulary has no "submit" (drive.ts), so this can
+        // navigate but never send. Reaching a real form hands control back to
+        // the deterministic fill below.
+        const s = getSession(opened.id);
+        if (!cliId || !s) {
+          await closeSession(opened.id).catch(() => {});
+          await fail(
+            "No form found by the extractor, and no CLI is configured to navigate there — use the assisted flow (extension or /apply) for this one.",
+            { stage: "needs-you", blocked: "needs-drive" },
+          );
+          return;
+        }
+        log("Sin formulario todavía — el agente va a navegar hasta él (sin enviar nada)…");
+        const isFormReady = async () => {
+          const cur = getSession(opened.id);
+          if (!cur) return false;
+          try {
+            return isApplicationFormFn((await extractCurrent(cur.page, url)).form);
+          } catch {
+            return false;
+          }
+        };
+        const drive = await driveSession(
+          s.page,
+          cliId,
+          "reach",
+          isFormReady,
+          (step) => {
+            log(`paso ${step.turn}: ${step.action}${step.detail ? ` — ${step.detail}` : ""}${step.note ? ` (${step.note})` : ""}`);
+            emit({ t: "step", ...step });
+          },
+          5,
+        );
+        if (!drive.reached) {
+          await handoffSession(opened.id).catch(() => {});
+          await fail(
+            `El agente no llegó al formulario (${drive.reason}). La ventana quedó abierta para que lo termines a mano — nada se envió.`,
+            { stage: "needs-you", blocked: "drive-stuck" },
+          );
+          return;
+        }
+        const fin = await finalizeDrivenSession(opened.id, cliId);
+        if (!fin) {
+          await handoffSession(opened.id).catch(() => {});
+          await fail("El agente llegó a una página sin un formulario llenable — revisala a mano, nada se envió.", {
+            stage: "needs-you", blocked: "drive-no-form",
+          });
+          return;
+        }
+        fields = fin.fields;
+        formTitle = fin.title;
+        drivenIssues = fin.issues;
+        log(`Formulario alcanzado por el agente: "${formTitle}" · ${fields.length} campos`);
+        emit({ t: "session", title: formTitle, fields: fields.length });
       }
 
       // Unreadable labels: some SPA forms render every label as a zero-width
@@ -226,11 +286,11 @@ export async function POST(req: Request) {
       // cannot read is not something the planner may draft blind or the queue
       // may present as reviewable — the honest verdict is needs-you.
       const unreadable = (l: string) => l.replace(/[\u200B-\u200D\uFEFF]/g, "").trim().length < 2;
-      const unreadableCount = opened.fields.filter((f) => unreadable(String(f.label ?? ""))).length;
-      if (unreadableCount > opened.fields.length / 2) {
+      const unreadableCount = fields.filter((f) => unreadable(String(f.label ?? ""))).length;
+      if (unreadableCount > fields.length / 2) {
         await closeSession(opened.id).catch(() => {});
         await fail(
-          `The form's field labels are unreadable (${unreadableCount}/${opened.fields.length} invisible) — the planner would draft blind. Use the assisted flow (your extension) for this one.`,
+          `The form's field labels are unreadable (${unreadableCount}/${fields.length} invisible) — the planner would draft blind. Use the assisted flow (your extension) for this one.`,
           { stage: "needs-you", blocked: "form-labels-unreadable" },
         );
         return;
@@ -260,7 +320,7 @@ export async function POST(req: Request) {
         const prep = {
           kind: "one-click",
           cta: opened.oneClick,
-          title: opened.title,
+          title: formTitle,
           sessionId: opened.id,
           fieldCount: 0,
           fields: [],
@@ -285,8 +345,8 @@ export async function POST(req: Request) {
 
       // ── 2. answers: bank first, planner for the residual ─────────────
       const draft = await draftWithBank({
-        fields: opened.fields,
-        title: opened.title,
+        fields,
+        title: formTitle,
         url,
         cliId,
         log,
@@ -312,7 +372,7 @@ export async function POST(req: Request) {
         if (value.trim()) answers[fid] = value;
       }
       log(`Filling ${Object.keys(answers).length} answers…`);
-      const fill = await fillSession(opened.id, answers, opened.fields, cvPath ?? undefined);
+      const fill = await fillSession(opened.id, answers, fields, cvPath ?? undefined);
 
       if (fill.navigated) {
         // The belt-and-suspenders detection: fillSession never clicks submit,
@@ -351,14 +411,14 @@ export async function POST(req: Request) {
       }
 
       const prep = {
-        title: opened.title,
+        title: formTitle,
         sessionId: opened.id,
-        fieldCount: opened.fields.length,
+        fieldCount: fields.length,
         // Full field metadata: the send step re-opens the form and maps the
         // approved payload by native name/id → label → position, so the
         // identity keys ride along — without them the send would have to
         // re-draft, and what gets sent must be what was approved.
-        fields: opened.fields.map((f) => ({
+        fields: fields.map((f) => ({
           id: f.id, type: f.type, label: f.label, required: f.required,
           options: f.options ?? null, nativeId: f.nativeId ?? null, nativeName: f.nativeName ?? null,
           combobox: f.combobox === true,
@@ -368,7 +428,7 @@ export async function POST(req: Request) {
         plannerUsed: draft.plannerUsed,
         truncated: draft.truncated,
         pendingNew: draft.pendingNew,
-        issues: fill.issues,
+        issues: [...drivenIssues, ...fill.issues],
         fillSteps: fill.steps.map((st) => ({ fieldId: st.fieldId, label: st.label, ok: st.ok })),
         cvAttached: Boolean(cvPath),
         cvPath: cvPath ? path.relative(root, cvPath) : null,

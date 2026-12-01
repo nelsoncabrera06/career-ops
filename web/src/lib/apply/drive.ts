@@ -3,6 +3,9 @@ import type { Page, Frame } from "playwright-core";
 import { resolveCli } from "@/lib/clis";
 import { careerOpsRoot } from "@/lib/career-ops";
 import { dropNewTabs } from "./diagnose";
+import { runPlanner } from "./planner";
+import { resolveRunModel } from "@/lib/run-model";
+import { extractJsonObject } from "@/lib/extract-json-object.mjs";
 import type { DriveStep } from "./issue";
 import { CAPS } from "../worker-capabilities.mjs";
 import { scopeFrom } from "../claude-invocation.mjs";
@@ -116,6 +119,11 @@ function plannerTurn(binPath: string, prompt: string, resumeId: string | null): 
 type Action = { action: string; ref?: string; text?: string; value?: string; reason?: string };
 
 function parseAction(out: string): Action | null {
+  // The CLI's own output may wrap the action in prose (or, for Claude, an
+  // envelope we already unwrapped). Take the first balanced JSON object, and
+  // fall back to the old minimal match when it does not carry an action.
+  const { obj } = extractJsonObject(out) as { obj: Record<string, unknown> | null };
+  if (obj && typeof obj.action === "string") return obj as unknown as Action;
   const m = out.match(/\{[\s\S]*?\}/);
   if (!m) return null;
   try {
@@ -139,8 +147,46 @@ export async function driveSession(
 ): Promise<DriveResult> {
   const resolved = resolveCli(cliId);
   const steps: DriveStep[] = [];
-  if (!resolved || cliId !== "claude") {
-    return { reached: false, turns: 0, reason: "Agentic drive currently needs Claude Code (browser-driving CLI).", steps };
+  if (!resolved) {
+    return { reached: false, turns: 0, reason: `The configured CLI '${cliId || "(none)"}' is not installed — nothing can navigate this page.`, steps };
+  }
+
+  // ONE planner turn per observation. Claude keeps `--resume` (its multi-turn
+  // session is cheap and it is the runtime this loop was written against);
+  // every other CLI goes through the same runPlanner the answer planner uses —
+  // the loop used to refuse anything but Claude, which made the agentic fallback
+  // dead code for a user on OpenCode. Each turn re-sends the snapshot instead of
+  // resuming, so it costs more tokens, and that is the only behavioural
+  // difference from the Claude path (the action vocabulary below is shared, so
+  // the NEVER-SUBMIT guarantee is unchanged).
+  let resumeId: string | null = null;
+  let runTurn: (prompt: string) => Promise<string>;
+  if (cliId === "claude") {
+    runTurn = async (prompt) => {
+      const { out, sessionId } = await plannerTurn(resolved.binPath, prompt, resumeId);
+      if (sessionId) resumeId = sessionId;
+      return out;
+    };
+  } else {
+    const runModel = resolveRunModel(resolved.spec, resolved.binPath);
+    if (!runModel.ok) return { reached: false, turns: 0, reason: runModel.error, steps };
+    const t0 = Date.now();
+    runTurn = async (prompt) => {
+      const r = await runPlanner({
+        cliId,
+        spec: resolved.spec,
+        binPath: resolved.binPath,
+        model: runModel.model,
+        prompt,
+        fieldCount: 0, // scales the kill timer only
+        cwd: careerOpsRoot(),
+        t0,
+        log: () => {}, // the drive stream reports its own steps
+      });
+      // A fencing refusal launched nothing: an empty reply turns into a
+      // parse-error step, and the loop's budget ends on its own.
+      return r.refused ? "" : r.buf;
+    };
   }
   const shot = async () => {
     try {
@@ -156,7 +202,6 @@ export async function driveSession(
       : `Your goal: FILL this job application with the candidate's answers below, matching each answer to its field by label, across all pages (click 'Next'/'Continue' between pages). Skip any field already correctly filled, and skip file-uploads (handled separately). NEVER submit — when everything is filled and you're on the final page, reply {"action":"done"}.
 ANSWERS (match by the field's label):
 ${answersBlock || "(no answers provided — just reach/observe)"}`;
-  let resumeId: string | null = null;
   let lastUrl = page.url();
 
   const stopVerb = goal === "reach" ? '{"action":"reached_form"}            STOP — the fillable application form is now visible' : '{"action":"done"}                    STOP — every answer is filled (you NEVER submit; the human does)';
@@ -187,8 +232,7 @@ ${snap.text}
 
 Reply ONE action JSON.`;
 
-    const { out, sessionId } = await plannerTurn(resolved.binPath, prompt, resumeId);
-    if (sessionId) resumeId = sessionId;
+    const out = await runTurn(prompt);
     const act = parseAction(out);
     if (!act) {
       const s: DriveStep = { turn, action: "parse-error", detail: out.slice(0, 80), thumb: await shot() };

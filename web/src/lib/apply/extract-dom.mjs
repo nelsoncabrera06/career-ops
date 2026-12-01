@@ -93,10 +93,29 @@ export function extractFormDom() {
       );
       if (lab && ok(pure(lab))) return pure(lab);
     }
-    // walk up a few ancestors for a nearby label/heading
+    // walk up a few ancestors for a nearby label/heading. The label must be the
+    // one that BELONGS to this control: `querySelector` returns the first
+    // label-ish node in the whole subtree, and a wrapper holding several
+    // questions (Breezy's `.section` carries Full Name, Email and Phone)
+    // handed every input the first one's text — "Full Name*" arrived as the
+    // label of the email, the phone AND the honeypot, and the queue warned
+    // about two empty "Full Name*" fields. Prefer a node that follows the
+    // PREVIOUS control in this container (i.e. this field's own heading), then
+    // the nearest preceding one, then the first following one (label-right
+    // layouts, where nothing precedes).
+    const LABELISH = 'label, legend, [class*="label" i], [class*="title" i], h3, h4, h5';
+    const precedes = (a, b) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
     let c = el.parentElement;
     for (let i = 0; i < 4 && c; i++, c = c.parentElement) {
-      const lab = c.querySelector('label, legend, [class*="label" i], [class*="title" i], h3, h4, h5');
+      const nodes = Array.from(c.querySelectorAll(LABELISH)).filter((nd) => nd !== el && !nd.contains(el));
+      if (!nodes.length) continue;
+      const before = nodes.filter((nd) => precedes(nd, el));
+      const after = nodes.filter((nd) => !precedes(nd, el));
+      const prevControl = Array.from(c.querySelectorAll("input, textarea, select, [role=combobox]"))
+        .filter((nd) => nd !== el && !nd.contains(el) && precedes(nd, el))
+        .pop();
+      const own = prevControl ? before.filter((nd) => precedes(prevControl, nd)) : before;
+      const lab = own.length ? own[own.length - 1] : before.length ? before[before.length - 1] : after[0];
       if (lab && ok(pure(lab))) return pure(lab);
     }
     const ph = el.placeholder;
@@ -241,6 +260,19 @@ export function extractFormDom() {
     const itype = (el.type || "").toLowerCase();
     if (tag === "input" && ["hidden", "submit", "button", "image", "reset"].includes(itype)) continue;
     if (el.offsetParent === null && itype !== "radio" && itype !== "checkbox") continue;
+    // Decoy controls are not questions. Boards and ATSs plant an off-screen input
+    // (Breezy's `hp_7f2b`, inside `aria-hidden="true"` with
+    // `left:-9999px; height:0; opacity:0`) so that a bot fills it and a human
+    // never can — a filled honeypot is the rejection signal. Nothing else about
+    // its DOM says "not a field", so it was extracted as one and drafted as an
+    // answer. Skip anything hidden from assistive tech or parked off the canvas.
+    if (el.closest('[aria-hidden="true"]')) continue;
+    {
+      const box = el.getBoundingClientRect();
+      if (box.left < -1000 || box.top < -1000) continue;
+      const cs = getComputedStyle(el);
+      if (cs.opacity === "0" || cs.visibility === "hidden") continue;
+    }
     // Auto-sizing textareas render a zero-height SHADOW replica of the real
     // control (MUI TextareaAutosize: same form control, no name). It is not a
     // separate question — it is the same one twice — and keeping it made every

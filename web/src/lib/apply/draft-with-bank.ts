@@ -4,6 +4,7 @@ import * as yaml from "js-yaml";
 import { careerOpsRoot, readMemory } from "@/lib/career-ops";
 import { buildAnswerPrompt } from "@/lib/apply/answer-prompt.mjs";
 import { parseAnswersBank, recordMisses, formatAnswersBank } from "@/lib/apply/answers-bank.mjs";
+import { markUnconfirmedDecisions } from "@/lib/apply/answer-sensitivity.mjs";
 import { planWithSlots } from "@/lib/apply/field-slots.mjs";
 import { resolveRunModel } from "@/lib/run-model";
 import { modelLabel } from "@/lib/cli-model.mjs";
@@ -225,6 +226,14 @@ export async function draftWithBank({
   // Same key namespace (field ids), disjoint by construction.
   const plannerAnswers = obj as Record<string, DraftAnswer>;
   const answers: Record<string, DraftAnswer> = { ...plan.answers, ...plannerAnswers };
+
+  // Sensitivity is OURS to decide, never the model's. A planner that silently
+  // ticked "Which location are you applying for?" (San Jose, CA — the candidate
+  // lives in Buenos Aires) must not hand the queue an approved fact. Runs before
+  // the bank grows below, so an invented decision is recorded as pending rather
+  // than as a known answer.
+  const marked = markUnconfirmedDecisions(plan.plannerFields, answers);
+  if (marked > 0) log(`${marked} respuesta(s) de decisión del planner marcadas para revisar`);
 
   // ── 5. grow the bank with what this form revealed ───────────────────────
   let pendingNew = 0;

@@ -460,7 +460,7 @@ export function AutoQueueView({ initial }: { initial: QueueData }) {
                   <p className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-faint">
                     <span className="rounded bg-surface-hover px-1 py-px font-medium text-muted">{entry.stage}</span>
                     {entry.portal && <span>{entry.portal}</span>}
-                    {entry.attempts > 0 && <span>intento {entry.attempts + 1}</span>}
+                    {entry.attempts > 0 && <span>intentos: {entry.attempts}</span>}
                     {entry.prep?.plannerUsed === false && <span>100% banco — 0 tokens</span>}
                   </p>
                 </div>

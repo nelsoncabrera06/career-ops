@@ -9,6 +9,7 @@ import { interpretFormWithAgent } from "./agent-interpret";
 import { resolveCli } from "../clis";
 import { fencingReport } from "../cli-fencing.mjs";
 import { CAPS } from "../worker-capabilities.mjs";
+import { applicationControls } from "./signup.mjs";
 
 /** The frame with the most interactive controls — where the agentic interpreter
  *  should look when deterministic extraction found nothing usable. */
@@ -67,6 +68,42 @@ function looksLikeApplicationForm(form: ExtractedForm): boolean {
   if (allSearch) return false; // a job-board search/filter form
   if (fs.length <= 3 && fs.every((f) => !f.required)) return false; // too sparse + all optional = not an app form
   return true;
+}
+
+/** Drop the controls that belong to a newsletter/alert capture box, not to the
+ *  application. Aggregators put one on the posting page, and a lone
+ *  `type=email` was enough for `looksLikeApplicationForm` to call it a form —
+ *  which is how /auto "prepared" a Substack subscription for
+ *  cryptocurrencyjobs.co. The decision is the pure, tested module
+ *  `signup.mjs`; this only gathers the DOM facts it needs. */
+async function withoutSignupFields(frame: Frame, form: ExtractedForm): Promise<ExtractedForm> {
+  if (!form.fields.length) return form;
+  const facts = await frame
+    .evaluate((ids: string[]) => {
+      return ids.map((id) => {
+        const el = document.querySelector(`[data-co-field="${id}"]`);
+        const formEl = el?.closest("form") ?? null;
+        const controls = formEl ? formEl.querySelectorAll("input, textarea, select") : null;
+        return {
+          id,
+          host: formEl?.getAttribute("action") || "",
+          attrs: [formEl?.id, formEl?.className, formEl?.getAttribute("action"), formEl?.getAttribute("name")].filter(Boolean).join(" "),
+          formControlCount: controls ? controls.length : 1,
+        };
+      });
+    }, form.fields.map((f) => f.id))
+    .catch(() => [] as { id: string; host: string; attrs: string; formControlCount: number }[]);
+  if (!facts.length) return form;
+  const byId = new Map(facts.map((f) => [f.id, f]));
+  const kept = applicationControls(
+    form.fields.map((f) => ({
+      ...f,
+      host: byId.get(f.id)?.host ?? "",
+      attrs: byId.get(f.id)?.attrs ?? "",
+      formControlCount: byId.get(f.id)?.formControlCount ?? 1,
+    })),
+  );
+  return kept.length === form.fields.length ? form : { ...form, fields: kept as ApplyField[] };
 }
 
 /** ATS forms are often embedded in an <iframe> on a company career site
@@ -372,19 +409,31 @@ export async function openSession(url: string, cliId?: string, forceAgent?: bool
   // 4) Extract from the richest frame; if nothing yet, try (a) a scroll pass to
   //    trigger lazy/virtualized fields, then (b) clicking an "Apply" button (SPA;
   //    never a submit) — re-settling and re-extracting after each.
+  //
+  //    More than one hop is normal: an aggregator's "Apply now" leads to the
+  //    employer's posting page, whose "Apply To Position" leads to /apply. The
+  //    first version followed ONE hop, so the second page (0 fields) was read as
+  //    "no form" even though its apply link was one click away. Bounded at
+  //    MAX_APPLY_HOPS because every additional click is a guess; past that the
+  //    agentic drive takes over (needsDrive).
+  const MAX_APPLY_HOPS = 2;
   let { frame, form } = await pickFormFrame(page);
+  form = await withoutSignupFields(frame, form);
   // "no usable form yet" = 0 fields OR only non-application fields (e.g. a search
   // box on a job-description page) — both should trigger the recovery, not just 0.
   if (!looksLikeApplicationForm(form)) {
     await nudgeScroll(page);
     await page.waitForTimeout(400);
     ({ frame, form } = await pickFormFrame(page));
+    form = await withoutSignupFields(frame, form);
   }
-  if (!noApplyBtn && !looksLikeApplicationForm(form) && (await tryApplyTrigger(page))) {
+  for (let hop = 0; hop < MAX_APPLY_HOPS && !noApplyBtn && !looksLikeApplicationForm(form); hop++) {
+    if (!(await tryApplyTrigger(page))) break;
     await Promise.race(page.frames().map((f) => f.waitForSelector(formSel, { timeout: 6_000 }).catch(() => null))).catch(() => {});
     await page.waitForTimeout(800);
     await dropNewTabs(page);
     ({ frame, form } = await pickFormFrame(page));
+    form = await withoutSignupFields(frame, form);
     await snap();
   }
   await enrichFromAts(url, form.fields); // clean labels + real options for known ATS (Greenhouse)
@@ -525,6 +574,7 @@ export async function finalizeDrivenSession(id: string, cliId?: string): Promise
   const s = SESSIONS.get(id);
   if (!s) return null;
   let { frame, form } = await pickFormFrame(s.page);
+  form = await withoutSignupFields(frame, form);
   await enrichFromAts(s.url, form.fields);
   let aiInterpreted = false;
   let agentSpawned = false; // see openSession: launch, not result

@@ -187,6 +187,50 @@ que los ATS ya detectan y auto-rechazan:
   lee). Después: sesiones con login (browser dedicado, tu nota del
   Edge/Chrome separados encaja ahí) y Fase 4 — el loop de respuestas.
 
+**Navegación hasta el formulario, y honestidad del payload (2026-12-01).** Un
+aviso de aggregator (cryptocurrencyjobs.co → Bitdeer → Breezy) mostró fallas que
+se arreglaron acá:
+
+- **Saltos.** `openSession` seguía UN solo "Apply". El camino real era aviso →
+  puesto del empleador → `/apply`, así que la segunda página (0 campos) se leía
+  como "sin formulario". Ahora sigue hasta 2 saltos (`MAX_APPLY_HOPS`), y
+  `tryApplyTrigger` reconoce Breezy y Personio además de los ATS que ya tenía.
+  Más saltos que eso no se adivinan: ahí entra el agente.
+- **El agente dejó de ser Claude-only.** `driveSession` rechazaba cualquier CLI
+  distinto de `claude`, así que el fallback agéntico era código muerto en
+  OpenCode. Ahora los demás CLIs pasan por el mismo `runPlanner` del planeador
+  de respuestas (sin `--resume`: re-manda el snapshot cada turno, cuesta más
+  tokens). El vocabulario de acciones sigue sin "submit" y `SUBMIT_RX` sigue
+  bloqueando controles de envío, así que la garantía no cambió.
+- **`/auto` usa ese agente.** Antes, `needsDrive` cerraba la ventana y te
+  mandaba a `/apply`. Ahora corre el drive (goal `reach`, 5 turnos), y si llega
+  al formulario sigue el flujo determinista de banco → planner → fill →
+  screenshot. Si se traba, la ventana queda a pantalla y la entrada va a
+  `needs-you`.
+- **Un newsletter no es una postulación** (`lib/apply/signup.mjs`, con tests).
+  El email de Substack del aggregator entraba como `type=email` y
+  `looksLikeApplicationForm` lo daba por formulario: la cola "preparó" una
+  suscripción y la marcó lista. Se descartan los controles de formularios de
+  captura (host del ESP, identidad del form, o un único control etiquetado como
+  suscripción). "Email Address" no se toca: es el email real del ATS.
+- **Etiquetas correctas con varias preguntas por contenedor.** El extractor
+  tomaba el PRIMER label del contenedor: en Breezy, Full Name, Email y Phone
+  comparten `.section`, así que los tres llegaban como "Full Name*". Ahora gana
+  el label que sigue al control anterior.
+- **Honeypots afuera.** `hp_7f2b` (aria-hidden, `left:-9999px`, `opacity:0`) se
+  extraía como campo y se redactaba. Un honeypot lleno es señal de bot; se
+  ignora cualquier control oculto o fuera del canvas.
+- **El modelo no elige dónde vivís.** El planner respondió "San Jose, CA" al
+  select de ubicación (opciones: San Jose / Austin) con
+  `needs_confirmation:false`. Ahora `markUnconfirmedDecisions` marca toda
+  respuesta del planner sobre ubicación/reubicación, y deja intactas las del
+  banco o del perfil.
+- **Placeholder con valor centinela.** El select de Breezy usa
+  `<option value="?">`: `verifyFill` lo leía como lleno. Ahora un option vacío o
+  centinela cuenta como vacío y el aviso "required and still empty" aparece.
+- **Contador de intentos.** La UI mostraba `attempts + 1` ("intento 2" tras una
+  sola corrida); ahora dice `intentos: N`.
+
 **Riesgos asumidos:** los ToS de cada portal son tuyos que leer; LinkedIn es el
 más agresivo con cuentas automatizadas (por eso el discovery va por las alertas
 de email → `linkedin-watch.mjs`, contacto bot cero). El diseño con gates existe

@@ -91,8 +91,9 @@ export async function dropNewTabs(page: Page): Promise<void> {
 export async function tryApplyTrigger(page: Page): Promise<boolean> {
   try {
     // 1) Most reliable: an <a> linking straight to a known ATS application (e.g.
-    //    openai.com → jobs.ashbyhq.com/…/application). Navigate there in-tab.
-    const atsLink = page.locator('a[href*="ashbyhq"], a[href*="greenhouse"], a[href*="lever.co"], a[href*="smartrecruiters"], a[href*="workable"], a[href*="recruitee"], a[href*="bamboohr"], a[href*="jobvite"], a[href*="teamtailor"], a[href*="myworkdayjobs"], a[href*="/apply"], a[href*="/application"]').first();
+    //    openai.com → jobs.ashbyhq.com/…/application, or an aggregator → the
+    //    employer's Breezy posting). Navigate there in-tab.
+    const atsLink = page.locator('a[href*="ashbyhq"], a[href*="greenhouse"], a[href*="lever.co"], a[href*="smartrecruiters"], a[href*="workable"], a[href*="recruitee"], a[href*="bamboohr"], a[href*="jobvite"], a[href*="teamtailor"], a[href*="breezy"], a[href*="personio"], a[href*="myworkdayjobs"], a[href*="/apply"], a[href*="/application"]').first();
     if (await atsLink.count().catch(() => 0)) {
       const href = await atsLink.getAttribute("href").catch(() => null);
       if (href && /^https?:\/\//i.test(href) && !/submit/i.test(href)) {
@@ -237,6 +238,19 @@ export async function verifyFill(frame: Frame, fields: ApplyField[], answers: Re
           } else if (f.type === "radio") {
             const grp = Array.from(document.querySelectorAll(`[data-co-field="${f.id}"]`)) as HTMLInputElement[];
             actual = grp.some((r) => r.checked) ? "checked" : "";
+          } else if (f.type === "select") {
+            // A placeholder option can carry a SENTINEL value while showing
+            // nothing to the user — Breezy's location select ships
+            // `<option value="?"></option>` first, so `el.value` is "?" and a
+            // required-but-unchosen location read as filled. The human sees an
+            // empty box, so this must agree.
+            const selEl = el as HTMLSelectElement;
+            const opt = selEl.options[selEl.selectedIndex];
+            const optText = (opt?.textContent || "").replace(/\s+/g, " ").trim();
+            const optVal = (opt?.value || "").trim();
+            const placeholderish = (s: string) =>
+              !s || /^(select( an? option)?|choose( one)?|pick one|please select|none|-{2,}|—{1,})$/i.test(s) || /^[?\-–—]{1,3}$/.test(s);
+            actual = placeholderish(optText) || placeholderish(optVal) ? "" : optText;
           } else if (f.combobox) {
             // react-select keeps the chosen value in a sibling .select__single-value
             // (the tagged input stays empty). Read leniently: only conclude "empty"
