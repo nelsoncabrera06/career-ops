@@ -16,10 +16,10 @@ import { compareTrackerNumbers } from "@/lib/pipeline-sort.mjs";
 
 type CompanyGroup = import("@/lib/company-aliases.mjs").CompanyGroup;
 
-// INBOX (the triage queue) is the default tab; the rest filter the tracker.
+// ALL is the default tracker view; INBOX remains one click away as the triage queue.
 const TABS = [
-  "INBOX",
   "ALL",
+  "INBOX",
   "EVALUATED",
   "APPLIED",
   "RESPONDED",
@@ -56,7 +56,7 @@ export function PipelineView({
   // tiles' deep links AND the assistant's filterPipeline/navigate actions drive
   // the table identically (no useState mirror → no desync).
   const pTab = (params.get("tab") ?? "").toUpperCase();
-  const tab: Tab = (TABS as readonly string[]).includes(pTab) ? (pTab as Tab) : "INBOX";
+  const tab: Tab = (TABS as readonly string[]).includes(pTab) ? (pTab as Tab) : "ALL";
   const pMin = parseFloat(params.get("min") ?? "");
   const minFilter: number | null = Number.isFinite(pMin) ? pMin : null;
   const pSort = params.get("sort") ?? "";
@@ -253,7 +253,7 @@ export function PipelineView({
           return (
             <button
               key={t}
-              onClick={() => setParams({ tab: t === "INBOX" ? null : t })}
+              onClick={() => setParams({ tab: t === "ALL" ? null : t })}
               className={cn(
                 // gap-1, not a whitespace text node: flex containers drop
                 // whitespace-only anonymous items, which rendered "INBOX0".
