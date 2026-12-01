@@ -427,9 +427,27 @@ async function fill() {
     (valuesByFrame[frameId] ||= {})[localId] = value;
   }
 
-  if (!Object.keys(valuesByFrame).length) return;
-
   setBusy(true);
+  setStatus("adjuntando el CV…");
+
+  // The CV goes FIRST. An ATS parses the uploaded document and fills fields of
+  // its own; typing on top of a half-parsed form is how two resumes end up
+  // spliced together. `null` means "not configured", which is not a failure and
+  // shows nothing.
+  let cv = null;
+  try {
+    cv = await attachCv();
+  } catch (e) {
+    cv = { attached: false, reason: String(e?.message || e) };
+  }
+
+  if (!Object.keys(valuesByFrame).length) {
+    setStatus(cv?.attached ? "CV adjuntado" : "nada que rellenar", cv?.attached ? "on" : "off");
+    showResult([], [], cv);
+    setBusy(false);
+    return;
+  }
+
   setStatus("rellenando…");
   try {
     const res = await chrome.runtime.sendMessage({ type: "CO_FILL_TAB", valuesByFrame });
@@ -437,7 +455,7 @@ async function fill() {
 
     const { filled, unfilled } = res.data;
     setStatus(`${filled.length} rellenado${filled.length === 1 ? "" : "s"}`, "on");
-    showResult(filled, unfilled);
+    showResult(filled, unfilled, cv);
     markFilled(filled);
   } catch (e) {
     setStatus("error", "off");
@@ -445,6 +463,31 @@ async function fill() {
   } finally {
     setBusy(false);
   }
+}
+
+/**
+ * Ask the local app for the user's own CV and hand it to the page.
+ *
+ * Returns null when no CV is configured (a 404 from the route) — that is a
+ * normal state, not a failure, and the panel stays quiet about it. Any other
+ * outcome is reported, because a CV that silently failed to attach is an
+ * application submitted without a resume.
+ */
+async function attachCv() {
+  let res;
+  try {
+    res = await fetch(`${state.server}/api/apply/cv`, { cache: "no-store" });
+  } catch (e) {
+    return { attached: false, reason: `no pude hablar con la app local (${String(e?.message || e)})` };
+  }
+  if (res.status === 404) return null;
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.ok) {
+    return { attached: false, reason: data?.error || `la app local respondió ${res.status}` };
+  }
+  const sent = await chrome.runtime.sendMessage({ type: "CO_ATTACH_CV_TAB", file: data });
+  if (!sent?.ok) return { attached: false, reason: sent?.error || "no pude adjuntar el CV" };
+  return sent.data;
 }
 
 function markFilled(ids) {
@@ -459,7 +502,7 @@ function markFilled(ids) {
   }
 }
 
-function showResult(filled, unfilled) {
+function showResult(filled, unfilled, cv = null) {
   const box = $("result");
   box.replaceChildren();
   box.hidden = false;
@@ -467,6 +510,21 @@ function showResult(filled, unfilled) {
   const head = document.createElement("strong");
   head.textContent = `${filled.length} campo${filled.length === 1 ? "" : "s"} escrito${filled.length === 1 ? "" : "s"} en la página.`;
   box.append(head);
+
+  // The CV is a file, not a field, so it gets its own line rather than being
+  // counted among the written fields.
+  if (cv?.attached) {
+    const line = document.createElement("p");
+    line.style.margin = "6px 0 0";
+    line.textContent = `CV adjuntado: ${cv.name || "archivo"}`;
+    box.append(line);
+  } else if (cv && !cv.attached) {
+    const line = document.createElement("p");
+    line.style.margin = "6px 0 0";
+    line.style.color = "var(--warn)";
+    line.textContent = `CV sin adjuntar: ${cv.reason || "sin motivo reportado"}`;
+    box.append(line);
+  }
 
   const tail = document.createElement("p");
   tail.style.margin = "6px 0 0";

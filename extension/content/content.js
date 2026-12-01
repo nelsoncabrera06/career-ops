@@ -25,13 +25,25 @@ if (!globalThis.__coApplyReady) {
       return false;
     }
 
-    if (msg?.type === "CO_FILL") {
+    if (msg?.type === "CO_ATTACH_CV") {
       try {
-        sendResponse({ ok: true, ...fillFormDom(msg.values || {}) });
+        sendResponse({ ok: true, ...attachResumeDom(msg.file || {}) });
       } catch (e) {
         sendResponse({ ok: false, error: String(e?.message || e) });
       }
       return false;
+    }
+
+    if (msg?.type === "CO_FILL") {
+      // `true` keeps the message channel open: fillFormDom is async now (a
+      // combobox needs to open and wait for its popup), so the response is sent
+      // later. Returning false here would close the channel immediately and the
+      // panel would see an undefined reply.
+      fillFormDom(msg.values || {}).then(
+        (result) => sendResponse({ ok: true, ...result }),
+        (e) => sendResponse({ ok: false, error: String(e?.message || e) }),
+      );
+      return true;
     }
 
     return false;

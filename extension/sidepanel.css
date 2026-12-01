@@ -38,7 +38,18 @@
 
 body {
   margin: 0;
-  padding: 0 0 56px;
+  /* The panel is a fixed-height column: header and footer in normal flow, main
+     the only scrolling box. Before this, the footer was `position: fixed` and
+     the fill bar was `position: sticky; bottom: 0`, so the bar stuck to the
+     VIEWPORT bottom — underneath the footer — and the "Rellenar aprobados"
+     button rendered half-hidden behind it. `padding-bottom: 56px` only
+     reserved room at the end of the content, which a sticky element pinned to
+     the viewport never reaches. One scroll container, no magic offsets. */
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
   font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif;
   background: var(--bg);
   color: var(--fg);
@@ -62,6 +73,7 @@ code {
 /* --- top bar ------------------------------------------------------------ */
 
 .bar {
+  flex: 0 0 auto;
   position: sticky;
   top: 0;
   z-index: 2;
@@ -196,6 +208,12 @@ textarea {
 /* --- layout ------------------------------------------------------------- */
 
 main {
+  /* The one scrolling box in the panel. `min-height: 0` is load-bearing: a flex
+     child refuses to shrink below its content without it, so main would grow
+     past the panel and push the footer off-screen instead of scrolling. */
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
   padding: 12px;
 }
 
@@ -216,6 +234,7 @@ main {
 }
 
 .settings {
+  flex: 0 0 auto;
   padding: 12px;
   border-bottom: 1px solid var(--border);
   background: var(--surface);
@@ -383,6 +402,8 @@ main {
 /* --- fill bar / result -------------------------------------------------- */
 
 .fillbar {
+  /* Sticks to the bottom of MAIN, which now ends above the footer. `bottom: 0`
+     here means "bottom of the scroll container", not "bottom of the window". */
   position: sticky;
   bottom: 0;
   display: flex;
@@ -419,10 +440,9 @@ main {
 }
 
 footer {
-  position: fixed;
-  bottom: 0;
-  left: 0;
-  right: 0;
+  /* In normal flow, not fixed: the panel is a column, so the footer is always
+     the last strip and nothing can be scrolled underneath it. */
+  flex: 0 0 auto;
   padding: 8px 12px;
   font-size: 11px;
   color: var(--faint);

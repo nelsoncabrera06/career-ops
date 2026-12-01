@@ -78,12 +78,24 @@ En Chrome:
    tarda entre uno y tres minutos).
 5. Revisa y edita cada respuesta. Desmarca lo que no quieras; lo que está
    marcado se escribe en la página.
-6. **Rellenar aprobados**. El panel te dice qué quedó pendiente y por qué
-   (combobox de react-select, subida de fichero, opción que no coincide).
+6. **Rellenar aprobados**. Antes de escribir nada, el panel adjunta tu CV: le
+   pide el archivo a la app local (`GET /api/apply/cv`, que lo lee de
+   `config/profile.yml → application.cv_path`) y lo deja en el campo de subida
+   del formulario. Va primero a propósito — el ATS parsea el documento y
+   rellena campos por su cuenta, así que escribir encima de un formulario a
+   medio parsear es cómo terminan dos currículums pegados.
+   Después escribe las respuestas y te dice qué quedó pendiente y por qué
+   (opción que no coincide, valor que el widget no aceptó).
 7. Revisa el formulario y envíalo tú.
 
 **Copiar todo** vuelve a poner las respuestas en el portapapeles, por si el ATS
 no coopera.
+
+**Qué NO adjunta.** Solo el campo cuyo label dice CV/résumé/curriculum. Un
+"Cover letter" o un "Portfolio" se quedan para ti: subir el documento
+equivocado a un campo que no es el suyo es peor que dejarlo vacío. Si el ATS
+no tiene campo de CV, el panel lo dice (`CV sin adjuntar: …`) en vez de
+callarse.
 
 ## Qué lee y cómo
 

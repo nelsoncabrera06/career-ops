@@ -93,6 +93,30 @@ async function injectInto(tabId, allFrames) {
   return results.map((r) => r.frameId).filter((id) => typeof id === "number");
 }
 
+/**
+ * Attach the CV to whichever frame holds the resume input.
+ *
+ * Asked frame by frame and STOPPING at the first success: a split form can have
+ * a listener in more than one frame, and asking everyone at once would upload
+ * the same document twice on a page that renders two file inputs. The frames
+ * are the same ones `inject()` reported, so this never touches a tab the user
+ * has not already analyzed.
+ */
+async function attachCvToTab(file) {
+  const tab = await activeTab();
+  const frames = await inject(tab.id);
+  for (const frameId of frames) {
+    const res = await ask(tab.id, frameId, { type: "CO_ATTACH_CV", file });
+    if (res?.ok) return { attached: true, name: res.name || file.name, frameId };
+    if (res && res.ok === false && res.reason && !/no encontré/i.test(res.reason)) {
+      // The frame HAS a CV field and refused the file — report that instead of
+      // silently trying the next frame, which would hide the real cause.
+      return { attached: false, reason: res.reason, frameId };
+    }
+  }
+  return { attached: false, reason: "no encontré un campo de CV en esta página", frameId: null };
+}
+
 /** Ask one frame a question, treating "no listener" as an empty frame. */
 async function ask(tabId, frameId, message) {
   try {
@@ -182,6 +206,14 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
   if (msg?.type === "CO_EXTRACT_TAB") {
     extractFromTab().then(
+      (data) => sendResponse({ ok: true, data }),
+      (e) => sendResponse({ ok: false, error: String(e?.message || e), code: e?.code }),
+    );
+    return true;
+  }
+
+  if (msg?.type === "CO_ATTACH_CV_TAB") {
+    attachCvToTab(msg.file || {}).then(
       (data) => sendResponse({ ok: true, data }),
       (e) => sendResponse({ ok: false, error: String(e?.message || e), code: e?.code }),
     );

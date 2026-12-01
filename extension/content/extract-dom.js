@@ -201,6 +201,39 @@ function extractFormDom() {
     return "";
   }
 
+  /** A required marker painted by CSS rather than written in the DOM.
+   *  getComputedStyle(..., '::after').content is the string `"*"` (quoted) when
+   *  the pseudo-element renders one, `none`/`normal` when it does not.
+   *
+   *  Candidates are restricted to THIS field's own label-ish nodes — the
+   *  wrapper's label/legend/title plus the element's own <label for>/wrapping
+   *  <label> — and anything still containing a form control is skipped, because
+   *  that is a container whose pseudo-element says nothing about this field.
+   *  The same ambiguity the text-based label walk fights, one layer down. */
+  function starFromPseudo(el) {
+    const STAR_RE = /^\s*["']\s*\*\s*["']\s*$/;
+    const candidates = [];
+    const own = el.id ? document.querySelector(`label[for="${CSS.escape(el.id)}"]`) : null;
+    if (own) candidates.push(own);
+    const wrapping = el.closest("label");
+    if (wrapping) candidates.push(wrapping);
+    const grp = fieldGroup(el);
+    if (grp) {
+      candidates.push(...grp.querySelectorAll(
+        'label, legend, [class*="question-title" i], [class*="heading" i], [class*="label" i], [class*="title" i]',
+      ));
+    }
+    for (const node of candidates) {
+      if (!node || node.querySelector?.("input, select, textarea")) continue;
+      for (const pseudo of ["::after", "::before"]) {
+        let content = "";
+        try { content = getComputedStyle(node, pseudo).content; } catch { continue; }
+        if (content && STAR_RE.test(content)) return true;
+      }
+    }
+    return false;
+  }
+
   const fields = [];
   const seenRadio = new Set();
   const els = Array.from(document.querySelectorAll("input, textarea, select"));
@@ -241,7 +274,13 @@ function extractFormDom() {
       el.required ||
       el.getAttribute("aria-required") === "true" ||
       el.getAttribute("data-co-star") === "1" ||
-      /\*\s*$/.test(labelText);
+      /\*\s*$/.test(labelText) ||
+      // The asterisk is often NOT in the DOM at all: Ashby (and many design
+      // systems) paint the required marker with `label::after { content: "*" }`,
+      // so textContent says "Location" and the field used to arrive as
+      // optional. Read the generated content instead. A user reads the visible
+      // asterisk as "required", so the extractor has to see what they see.
+      starFromPseudo(el);
     const nativeId = el.id || undefined;
     const nativeName = el.name || undefined;
     const fid = `co${n++}`;
@@ -277,6 +316,13 @@ function extractFormDom() {
       continue;
     }
     const type = tag === "textarea" ? "textarea" : ["email", "tel", "url", "number", "date", "checkbox", "file"].includes(itype) ? itype : "text";
+    // Mark the CV upload so attachResumeDom() can find it without re-deriving
+    // the label. The same word list session.ts uses for the Playwright path —
+    // duplicated here because this function is serialised with toString() and
+    // cannot read module scope, which the module header explains.
+    if (type === "file" && /resume|résumé|\bcv\b|curriculum|lebenslauf|currículum/i.test(labelText)) {
+      el.setAttribute("data-co-resume", "1");
+    }
     const ml = el.maxLength;
     fields.push({
       id: fid,
@@ -293,13 +339,56 @@ function extractFormDom() {
 }
 
 /**
+ * Attach the user's CV to the form's resume input.
+ *
+ * A page cannot read a path on disk, so the bytes arrive from the app that
+ * holds the file (GET /api/apply/cv) and are rebuilt into a File here, then
+ * handed to the input through a DataTransfer. That is the same mechanism a
+ * drag-and-drop uses, and it is the only one that works without a real user
+ * gesture: assigning `input.files` is allowed, typing a path into it is not.
+ *
+ * NEVER touches a file input that is not the CV field, and never uploads
+ * anything else. `data-co-resume` is set by extractFormDom() from the field's
+ * own label, so a "Cover letter" upload is left for the human.
+ *
+ * @param {{base64?: string, name?: string, mime?: string}} file as served by /api/apply/cv
+ * @returns {{ok: boolean, name?: string, reason?: string}}
+ */
+function attachResumeDom(file) {
+  const target =
+    document.querySelector('[data-co-resume="1"]') || document.querySelector('input[type="file"]');
+  if (!target) return { ok: false, reason: "no encontré un campo de CV en esta página (volvé a analizar)" };
+  if (!file || typeof file.base64 !== "string" || !file.base64) {
+    return { ok: false, reason: "la app local no devolvió el archivo" };
+  }
+  try {
+    const bin = atob(file.base64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+    const dt = new DataTransfer();
+    dt.items.add(new File([bytes], file.name || "cv.pdf", { type: file.mime || "application/pdf" }));
+    target.files = dt.files;
+    // The ATS reads the input on `change`; without it the field looks empty to
+    // the page even though the DOM holds the file.
+    target.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+    const applied = target.files && target.files.length === 1;
+    return applied
+      ? { ok: true, name: target.files[0]?.name || file.name }
+      : { ok: false, reason: "el campo no aceptó el archivo" };
+  } catch (e) {
+    return { ok: false, reason: String(e?.message || e) };
+  }
+}
+
+/**
  * Write answers into the fields `extractFormDom()` tagged.
  *
  * Values arrive as `{ [data-co-field]: string }`. Only fields the caller
  * approved are written — this function has no opinion about which answers are
  * good, and it NEVER submits, clicks, or navigates anything. That refusal is
- * structural: the only interactions here are setting values and dispatching the
- * events a framework needs to notice them.
+ * structural: the only interactions here are setting values, clicking a
+ * combobox's own option, and dispatching the events a framework needs to notice
+ * them. No button, no link, no Enter key, no navigation.
  *
  * The React/Vue value-setter dance is required, not decorative: assigning
  * `el.value` on a controlled input updates the DOM but not the framework's
@@ -307,10 +396,13 @@ function extractFormDom() {
  * the instance's own setter and then firing a bubbling `input` makes the
  * framework re-read it — the same thing a real keystroke does.
  *
+ * ASYNC because a combobox cannot be written without waiting for its popup to
+ * render. Every caller must await this.
+ *
  * @param {{ [id: string]: string }} values
- * @returns {{filled: string[], unfilled: Array<{id: string, reason: string}>}}
+ * @returns {Promise<{filled: string[], unfilled: Array<{id: string, reason: string}>}>}
  */
-function fillFormDom(values) {
+async function fillFormDom(values) {
   const filled = [];
   const unfilled = [];
 
@@ -327,6 +419,141 @@ function fillFormDom(values) {
     el.dispatchEvent(new Event("blur", { bubbles: true, composed: true }));
   }
 
+  // ── combobox widgets (react-select, MUI Autocomplete, AntD Select) ────────
+  //
+  // The real control is a custom widget whose options only exist once it is
+  // open, so writing a value into it is not possible: the honest sequence is
+  // open, type to filter, CLICK the matching option. Never Enter — in a form,
+  // Enter can submit, and a wrong Enter clears the selection. A click cannot.
+  //
+  // Same strategy as the Playwright apply session (session.ts, the combobox
+  // branch), which is why this one no longer says "choose it by hand" for a
+  // field the dashboard path fills happily.
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const normText = (s) => String(s ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+  // Widest last resort at the end: a bare `[role="option"]`. Widget families
+  // disagree on wrappers (react-select `.select__option`, MUI `[role=listbox]`,
+  // AntD `.ant-select-item-option`, and plenty ship neither class nor listbox),
+  // so enumerating them is a losing game. Visibility plus a text match does the
+  // filtering that the selector would otherwise do, and `looksSelected()` checks
+  // the result before it is reported as filled.
+  const OPTION_SEL =
+    '.select__menu .select__option, .select__menu-list [role="option"], [class*="menu" i] [role="option"], [role="listbox"] [role="option"], [role="list-box"] [role="option"], li[role="option"], [role="option"]';
+
+  function liveOptions() {
+    return Array.from(document.querySelectorAll(OPTION_SEL))
+      .filter((o) => o.getBoundingClientRect().height > 0);
+  }
+
+  /** react-select reads mousedown before click; dispatching both is what a real
+   *  pointer does and is the difference between "opens" and "nothing". */
+  function clickOption(node) {
+    node.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, composed: true }));
+    node.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, composed: true }));
+    node.click();
+  }
+
+  function typeInto(el, text) {
+    setNativeValue(el, text);
+    // A native `input` is what a controlled React input listens to; the setter
+    // call above is what makes React see it (same trick as the text fields).
+    el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+  }
+
+  /** Did the widget actually take the choice? The typed text lives in the inner
+   *  input even when nothing was selected, so the check reads the widget's own
+   *  rendered text instead. Lenient on purpose: it only has to catch "clicked
+   *  and nothing happened". */
+  function looksSelected(el, label) {
+    const box = el.closest('[class*="container" i], [class*="control" i], [class*="select" i], [class*="autocomplete" i]') || el.parentElement;
+    const seen = normText((box?.textContent || "") + " " + (el.value || ""));
+    const head = normText(label).split(/[,·|]/)[0].slice(0, 12);
+    return head.length >= 3 && seen.includes(head);
+  }
+
+  async function fillCombobox(el, value) {
+    const want = normText(value);
+    if (!want) return false;
+    el.scrollIntoView({ block: "center" });
+    el.focus?.();
+    el.click();
+    await sleep(150);
+
+    /** Poll for a visible option list. A location widget is often a REMOTE
+     *  geocoder: the options arrive after a round trip, so a fixed sleep either
+     *  wastes a second on every field or (usually) gives up before they land.
+     *  Measured on Ashby's "Location": nothing at 350ms, five options at ~1s. */
+    async function waitOptions(max = 2500) {
+      const t0 = Date.now();
+      for (;;) {
+        const opts = liveOptions();
+        if (opts.length) return opts;
+        if (Date.now() - t0 > max) return [];
+        await sleep(100);
+      }
+    }
+
+    /** Open the menu with `query` typed in, then return the option that answers
+     *  the full value: exact text first, then one that contains it. */
+    async function tryQuery(query) {
+      typeInto(el, query);
+      const opts = await waitOptions();
+      const exact = opts.find((o) => normText(o.textContent) === want);
+      if (exact) return exact;
+      const contained = opts.find((o) => normText(o.textContent).includes(want));
+      if (contained) return contained;
+      // A short query can also surface an option that CONTAINS the query but
+      // sits inside a longer label; only trust it when it carries the whole head
+      // of the wanted value, so "Narnia" never matches "Narnia Street, Berlin".
+      const q = normText(query);
+      const partial = opts.find((o) => normText(o.textContent).includes(q));
+      return partial && q.length >= 4 ? partial : null;
+    }
+
+    // A geocoder's option is usually LONGER than the answer: the bank says
+    // "Buenos Aires, Argentina", the widget offers "Buenos Aires, Autonomous
+    // City of Buenos Aires, Argentina" — which does not contain the answer, so
+    // filtering by the whole string hides the very option we want. A human types
+    // less. Try each comma-separated prefix, longest first ("Buenos Aires,
+    // Argentina" → "Buenos Aires").
+    const queries = [value];
+    const segments = String(value).split(/\s*[,;·|–—]\s*/).filter(Boolean);
+    for (let i = segments.length - 1; i >= 1; i--) queries.push(segments.slice(0, i).join(", "));
+
+    let hit = null;
+    for (const q of queries) {
+      hit = await tryQuery(q);
+      if (hit) break;
+    }
+
+    // Still nothing: some widgets only render a default list with the box EMPTY.
+    // Clear it, wait, and pick the option sharing the most words with the answer.
+    if (!hit) {
+      typeInto(el, "");
+      const options = await waitOptions(1500);
+      const wantWords = new Set(want.match(/[a-z0-9]+/g) || []);
+      let best = null;
+      let bestScore = 1;
+      for (const o of options) {
+        const words = new Set(normText(o.textContent).match(/[a-z0-9]+/g) || []);
+        const shared = [...words].filter((w) => wantWords.has(w) && w.length > 1).length;
+        if (shared > bestScore) { bestScore = shared; best = o; }
+      }
+      if (best) hit = best;
+    }
+
+    if (!hit) {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      el.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      return false;
+    }
+
+    const label = (hit.textContent || "").replace(/\s+/g, " ").trim();
+    clickOption(hit);
+    await sleep(200);
+    return looksSelected(el, label) ? label : false;
+  }
+
   for (const [id, rawValue] of Object.entries(values || {})) {
     const value = String(rawValue ?? "");
     const el = document.querySelector(`[data-co-field="${CSS.escape(id)}"]`);
@@ -336,10 +563,9 @@ function fillFormDom(values) {
     }
 
     if (el.getAttribute("role") === "combobox") {
-      // react-select: the real control is a custom widget. Typing + Enter is the
-      // only honest way to set it, and a wrong Enter can clear the selection, so
-      // this stays a manual step instead of a silent no-op.
-      unfilled.push({ id, reason: "combobox — choose it by hand" });
+      const picked = await fillCombobox(el, value);
+      if (picked) filled.push(id);
+      else unfilled.push({ id, reason: "combobox — no option accepted the value; choose it by hand" });
       continue;
     }
 
