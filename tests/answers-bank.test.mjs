@@ -74,6 +74,28 @@ try {
   ok('Canada is NOT the US question', questionId('Are you legally authorized to work in Canada?') !== questionId('Are you legally authorized to work in the United States?'));
   ok('the UK is NOT the US question either', questionId('Do you have the right to work in the UK?') !== questionId('Do you have the right to work in the US?'));
 
+  // ── 2b. recorded spellings resolve without a similarity guess ───────────
+  // `Also seen as` has always been written; nothing read it back, so the
+  // second wording of a question cost a planner run while its answer sat one
+  // line below the spelling that would have matched it.
+  const variantBank = {
+    answered: [{
+      id: questionId('Email address'), question: 'Email address', answer: 'nelson@example.com',
+      category: 'contact', sensitive: false, autoFill: true,
+      provenance: 'user-stated 2026-11-28', updated: '2026-11-28',
+      variants: ['E-mail', 'Please indicate your email:*'],
+    }],
+    pending: [],
+  };
+  eq('a recorded spelling resolves to its entry',
+    lookupQuestion(variantBank, 'E-mail').entry?.answer, 'nelson@example.com');
+  eq('a recorded spelling matches on the normalized text, not the raw string',
+    lookupQuestion(variantBank, 'Please indicate your email').status, 'answered');
+  eq('a spelling nobody recorded is still a miss',
+    lookupQuestion(variantBank, 'Personal website').status, 'miss');
+  ok('the variant path never invents a near-miss',
+    lookupQuestion(variantBank, 'E-mails and other addresses').status === 'miss');
+
   // ── 3. classification ──────────────────────────────────────────────────
   eq('salary expectation is sensitive compensation', classifyQuestion('What is your salary expectation?'), { category: 'compensation', sensitive: true });
   eq('"expect from this role" is motivation, not compensation', classifyQuestion('What do you expect from this role?'), { category: 'motivation', sensitive: false });

@@ -198,6 +198,16 @@ Before drafting answers, read the matched report's Block G fixed-term finding an
     - An `answered` hit with `Auto-fill: yes` and `Sensitive: no` may be typed into the form like a profile fact. A `sensitive` hit (visa, salary, EEO) rides along as a prefill the candidate ticks themselves — the bank never takes that tick away from them.
     - Read the **Provenance** line the way item 4 reads report answers: `user-stated` / `user-accepted` is the candidate's own wording and may be reused verbatim; anything `derived` / `planner-drafted` is a draft to adapt, not a fact.
     - A miss is a miss — no fuzzy reuse. Queue it for the candidate instead: sensitive or required unknowns become pending entries (`--record`, or the extension answers route records them automatically), the candidate answers once, and no form asks again.
+
+4d. **Field slots (fork)** — `lib/field-slots.mjs` classifies each form question into a canonical *slot* (`contact.email`, `location.country`, `eeo.gender`, …) and resolves it from `config/profile.yml` first, then from the bank. This is what lets a field be filled without the planner when the wording is new: "E-mail", "Email address" and "Please indicate your email" are one slot, while "authorized to work in the US" and "…in the country where you are applying" stay two, because the answer differs.
+
+    - **`config/profile.yml` wins for the facts it holds directly** (name, contact links, the three location parts, nationality). It is the file the candidate actually edits; the bank's copies of those were seeded from it once.
+    - **Location is three slots, not one.** `location.full` gets the combined string, `location.city` only the city, `location.country` only the country. A Country dropdown must never receive "Buenos Aires, Argentina".
+    - **One slot with two disagreeing recorded answers resolves to nothing** and the field goes to the planner. The field's option list may disambiguate (two spellings landing on the same option is a match), nothing else may.
+    - **A sensitive slot still rides along for review** (`needs_confirmation: true`), exactly like a sensitive bank hit.
+    - A slot the profile holds but the field cannot express (a country the dropdown does not list) also goes to the planner. An empty field the candidate sees beats a confident answer to the wrong question.
+    - **A `never` slot is dropped entirely** — not answered, not sent to the planner. Personal social accounts (Twitter/X, Instagram, Facebook, TikTok, Threads, Snapchat) are the case that matters: they are not professional material, and no model should invent a handle for one. LinkedIn, GitHub and the portfolio are professional and stay. See `modes/_custom.md`.
+
 5. If there is NO match → notify and offer to run a quick auto-pipeline
 
 ## Step 3 — Detect changes in the role

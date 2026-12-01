@@ -1,8 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
+import * as yaml from "js-yaml";
 import { careerOpsRoot, readMemory } from "@/lib/career-ops";
 import { buildAnswerPrompt } from "@/lib/apply/answer-prompt.mjs";
-import { planWithBank, parseAnswersBank, recordMisses, formatAnswersBank } from "@/lib/apply/answers-bank.mjs";
+import { parseAnswersBank, recordMisses, formatAnswersBank } from "@/lib/apply/answers-bank.mjs";
+import { planWithSlots } from "@/lib/apply/field-slots.mjs";
 import { resolveRunModel } from "@/lib/run-model";
 import { modelLabel } from "@/lib/cli-model.mjs";
 import { resolveCli, detectClis } from "@/lib/clis";
@@ -23,9 +25,14 @@ import { extractJsonObject } from "@/lib/extract-json-object.mjs";
 //   1. read data/answers-bank.md — missing is not an error (it starts empty);
 //      unparseable is logged and drafting continues WITHOUT the bank, because
 //      a hand-edit typo must not cost the whole form.
-//   2. planWithBank — banked benign answers pre-approved (needs_confirmation
-//      false), banked sensitive ones ride along for review, the rest go to
-//      the planner.
+//   2. planWithSlots — the mechanical fields resolve first, from the profile
+//      (name, contact, the three location parts) or from a bank entry reached
+//      by SLOT rather than by exact wording; then planWithBank handles the
+//      residual: banked benign answers pre-approved (needs_confirmation false),
+//      banked sensitive ones ride along for review, the rest go to the planner.
+//      Slots are a classification layer in lib/field-slots.mjs — they never
+//      change a question's id, and a slot with two disagreeing answers resolves
+//      to nothing rather than guessing.
 //   3. fully-banked form → NO planner run at all (zero tokens, zero wait).
 //   4. planner drafts only the residual fields, through the same fenced,
 //      model-pinned runPlanner path every other drafting surface uses.
@@ -49,6 +56,9 @@ export type DraftAnswer = {
   value: string;
   needs_confirmation: boolean;
   from_bank?: boolean;
+  /** Which store answered without the model: a profile projection or a bank
+   *  entry. Diagnostic only — `from_bank` is what the panel badges. */
+  from_slot?: "profile" | "bank";
 };
 
 export type DraftEvent =
@@ -58,7 +68,7 @@ export type DraftEvent =
 export type DraftOk = {
   ok: true;
   answers: Record<string, DraftAnswer>;
-  stats: { banked: number; prefillReview: number; planner: number };
+  stats: { slot: number; banked: number; prefillReview: number; planner: number };
   plannerUsed: boolean;
   truncated: boolean;
   pendingNew: number;
@@ -67,6 +77,25 @@ export type DraftOk = {
 export type DraftResult =
   | DraftOk
   | { ok: false; error: string; detail?: string };
+
+/**
+ * config/profile.yml, parsed, for the slots that project a fact straight out of
+ * it. Never throws: a missing or malformed profile leaves those slots to the
+ * bank, which is exactly the pre-slot behaviour. Same degradation rule as
+ * readLanguageConfig in @/lib/career-ops — a broken config must not block the
+ * whole form, and `docs/../web/AGENTS.md`'s "a missing file is not a malformed
+ * file" rule is about WRITES, which this does not do.
+ */
+function readProfile(root: string): Record<string, unknown> | null {
+  try {
+    const parsed = yaml.load(fs.readFileSync(path.join(root, "config", "profile.yml"), "utf8"));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Draft answers for one form through the answers bank.
@@ -109,15 +138,24 @@ export async function draftWithBank({
     bankWarning = `⚠ answers-bank could not be read (${(err as Error).message}); continuing without it.`;
   }
 
-  // ── 2. split through the bank ──────────────────────────────────────────
-  const plan = planWithBank(fields, bank);
-  const known = plan.stats.banked + plan.stats.prefillReview;
+  // ── 2. split through the slots, then the bank ─────────────────────────
+  // The slot layer runs first so the mechanical fields (name, contact, the three
+  // location parts, any dropdown whose answer is already recorded) resolve
+  // without the model. config/profile.yml is read because it is authoritative
+  // for those facts and is the file the user actually edits — see
+  // lib/field-slots.mjs's resolution comment.
+  const plan = planWithSlots(fields, bank, { profile: readProfile(root) ?? undefined });
+  const known = plan.stats.slot + plan.stats.banked + plan.stats.prefillReview;
   onEvent({ t: "bank", used: known, planner: plan.stats.planner });
   if (bankWarning) log(bankWarning);
 
   // ── 3. fully banked: no planner, no cost ───────────────────────────────
   if (plan.plannerFields.length === 0) {
-    log("Every answer came from your bank — no planner run needed.");
+    log(
+      plan.stats.slot > 0
+        ? `Every answer came from your profile or your bank — no planner run needed (${plan.stats.slot} by field slot).`
+        : "Every answer came from your bank — no planner run needed.",
+    );
     return {
       ok: true,
       answers: plan.answers,
