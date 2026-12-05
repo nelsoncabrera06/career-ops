@@ -35,7 +35,14 @@
       <button class="ghost" id="retry">Reconectar</button>
     </section>
 
-    <main>
+    <nav class="tabs" role="tablist" aria-label="Vistas">
+      <button class="tab active" id="tabForm" role="tab" aria-selected="true" aria-controls="viewForm">
+        Formulario
+      </button>
+      <button class="tab" id="tabChat" role="tab" aria-selected="false" aria-controls="viewChat">Chat</button>
+    </nav>
+
+    <main id="viewForm" class="view" role="tabpanel" aria-labelledby="tabForm">
       <div class="intro">
         <h1>Formulario abierto</h1>
         <p>
@@ -98,6 +105,43 @@
       </div>
 
       <div class="result" id="result" hidden></div>
+    </main>
+
+    <main id="viewChat" class="view chat" role="tabpanel" aria-labelledby="tabChat" hidden>
+      <div class="chat-log" id="chatLog" aria-live="polite">
+        <div class="chat-empty" id="chatEmpty">
+          <h1>Pregúntame</h1>
+          <p>
+            Pega aquí la pregunta del formulario y te devuelvo solo la respuesta, lista para pegar. Uso tu
+            <code>cv.md</code>, tu perfil y el reporte de esta oferta.
+          </p>
+          <p class="hint">
+            Ejemplo: «Cover Letter — In 250-400 words, explain why you're the perfect person for the job.
+            Don't copy-paste templates.»
+          </p>
+        </div>
+      </div>
+
+      <div class="chat-composer">
+        <details class="chat-context" id="chatContext">
+          <summary id="chatContextSummary">Contexto de la oferta (opcional)</summary>
+          <p class="hint" id="chatContextHint">Lo leo de la pestaña abierta; puedes corregirlo aquí.</p>
+          <label class="row"><span>Empresa</span><input id="chatCompany" type="text" placeholder="Acme" /></label>
+          <label class="row"><span>Puesto</span><input id="chatRole" type="text" placeholder="Backend Engineer" /></label>
+        </details>
+        <div class="chat-input-row">
+          <textarea
+            id="chatInput"
+            rows="3"
+            placeholder="Pega la pregunta y pulsa Enviar (⌘/Ctrl + Enter)"
+          ></textarea>
+          <button class="primary" id="chatSend" type="button">Enviar</button>
+        </div>
+        <div class="chat-foot">
+          <span class="hint" id="chatHint">Solo la respuesta. Nada se envía ni se rellena solo.</span>
+          <button class="link" id="chatReset" type="button">Nueva conversación</button>
+        </div>
+      </div>
     </main>
 
     <footer>

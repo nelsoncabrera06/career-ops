@@ -32,6 +32,11 @@ const state = {
   fields: [],
   answers: {},
   approved: new Set(),
+  // Chat tab: what was said so far, oldest first. Kept in memory only — a
+  // conversation is context for the next question, not a record to persist.
+  chat: [],
+  // Best-effort company/role read off the open tab (see refreshPageContext).
+  pageContext: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -567,15 +572,307 @@ async function copyAll() {
   }
 }
 
+// -------------------------------------------------------------------- chat
+//
+// A plain chat: paste a question, get the answer, nothing else. It talks to
+// /api/apply/extension/chat, which reads cv.md / config/profile.yml / the
+// matching report through the user's own CLI and returns ONLY the text to
+// paste. This file never renders it into a field and never sends anything —
+// the copy button and the form's own textarea are the whole hand-off.
+
+const chatEmpty = $("chatEmpty");
+/** Turns sent back as context. The server caps this too; the panel trims so a
+ *  long-lived conversation cannot grow the request forever. */
+const CHAT_HISTORY_TURNS = 20;
+
+function countWords(text) {
+  return String(text).trim().split(/\s+/).filter(Boolean).length;
+}
+
+/**
+ * Offer context: what the open tab says it is, plus whatever the user typed.
+ *
+ * Auto-filled fields stay overwritable. `dataset.auto` marks "this value came
+ * from the page": the moment the user edits it that flips to "0", and a later
+ * refresh will not clobber their correction. Without that flag, a refresh after
+ * navigation would silently replace a company the user typed on purpose.
+ */
+function setContextField(el, value) {
+  if (!value) return;
+  if (el.value.trim() && el.dataset.auto !== "1") return;
+  if (el.value === value) {
+    el.dataset.auto = "1";
+    return;
+  }
+  el.value = value;
+  el.dataset.auto = "1";
+}
+
+function updateContextSummary() {
+  const company = $("chatCompany").value.trim();
+  const role = $("chatRole").value.trim();
+  const label = [company, role].filter(Boolean).join(" · ");
+  $("chatContextSummary").textContent = label ? `Contexto: ${label}` : "Contexto de la oferta (opcional)";
+  const ctx = state.pageContext;
+  $("chatContextSummary").title = ctx?.title ? `${ctx.title}${ctx.url ? `\n${ctx.url}` : ""}` : "";
+}
+
+/**
+ * Read company/role off the page the user has open.
+ *
+ * Best-effort by design: a tab this extension cannot read (no grant, or a
+ * chrome:// page) leaves the fields empty and says so. The chat must keep
+ * working without page access — that is the whole reason the context is
+ * optional rather than a gate in front of the Send button.
+ */
+async function refreshPageContext() {
+  let res;
+  try {
+    res = await chrome.runtime.sendMessage({ type: "CO_PAGE_CONTEXT_TAB" });
+  } catch {
+    return;
+  }
+  if (!res?.ok || !res.data) return;
+
+  const ctx = res.data;
+  state.pageContext = ctx;
+  if (ctx.title) state.title = ctx.title;
+  if (ctx.url) state.url = ctx.url;
+  setContextField($("chatCompany"), ctx.company || "");
+  setContextField($("chatRole"), ctx.role || "");
+
+  const hint = $("chatContextHint");
+  if (!ctx.readable) {
+    hint.textContent =
+      "No pude leer esta pestaña. Escríbelos a mano, o pulsa el icono de career-ops con la oferta delante.";
+  } else if (ctx.company || ctx.role) {
+    hint.textContent = "Rellenado desde la pestaña abierta. Corrígelo aquí si hace falta.";
+  } else {
+    hint.textContent = "Leí la pestaña pero no encontré empresa ni puesto. Escríbelos si los sabes.";
+  }
+  updateContextSummary();
+}
+
+function scrollChat() {
+  const log = $("chatLog");
+  log.scrollTop = log.scrollHeight;
+}
+
+function chatBubble(role, text, { pending = false, label = "" } = {}) {
+  const el = document.createElement("div");
+  el.className = `chat-msg ${role}${pending ? " pending" : ""}`;
+
+  const body = document.createElement("div");
+  body.className = "chat-body";
+  body.textContent = text;
+
+  if (role === "assistant") {
+    const head = document.createElement("div");
+    head.className = "chat-msg-head";
+
+    const who = document.createElement("span");
+    who.className = "chat-model";
+    who.textContent = label;
+
+    const words = document.createElement("span");
+    words.className = "chat-words";
+
+    const copy = document.createElement("button");
+    copy.type = "button";
+    copy.className = "link copy-link";
+    copy.textContent = "copiar";
+    copy.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(body.textContent || "");
+        copy.textContent = "copiado";
+      } catch {
+        copy.textContent = "no se pudo";
+      }
+      setTimeout(() => {
+        copy.textContent = "copiar";
+      }, 1200);
+    });
+
+    head.append(who, words, copy);
+    el.append(head);
+  }
+
+  el.append(body);
+  $("chatLog").append(el);
+  scrollChat();
+  return {
+    el,
+    body,
+    label: role === "assistant" ? el.querySelector(".chat-model") : null,
+    words: role === "assistant" ? el.querySelector(".chat-words") : null,
+  };
+}
+
+async function sendChat() {
+  if (state.busy) return;
+  const input = $("chatInput");
+  const message = input.value.trim();
+  if (!message) {
+    input.focus();
+    return;
+  }
+  if (!state.connected) {
+    const ok = await connect({ quiet: true });
+    if (!ok) return;
+  }
+
+  // The transcript the server sees is what was said BEFORE this question.
+  const history = state.chat.slice(-CHAT_HISTORY_TURNS);
+  state.chat.push({ role: "user", content: message });
+  chatEmpty?.remove();
+  chatBubble("user", message);
+  input.value = "";
+
+  const { el, body, label, words } = chatBubble("assistant", "", { pending: true, label: "pensando…" });
+
+  setBusy(true);
+  setStatus("pensando…");
+  let text = "";
+  let failed = "";
+
+  try {
+    // Refresh the offer context right before sending: the user may have
+    // navigated to another posting without reopening the panel. A tab this
+    // extension cannot read returns immediately, and the last known context (or
+    // none) is used — the question still gets answered.
+    await refreshPageContext();
+    const ctx = state.pageContext || {};
+
+    const res = await fetch(`${state.server}/api/apply/extension/chat`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        message,
+        history,
+        cliId: state.cliId,
+        // The form tab's inputs are the fallback so the user does not type the
+        // same company twice when they already analyzed the page.
+        company: $("chatCompany").value.trim() || $("company").value.trim() || ctx.company || "",
+        role: $("chatRole").value.trim() || $("role").value.trim() || ctx.role || "",
+        title: state.title || ctx.title || "",
+        url: state.url || ctx.url || "",
+      }),
+    });
+
+    if (!res.ok) {
+      const payload = await res.json().catch(() => ({}));
+      throw new Error(payload.error || `la app respondió ${res.status}`);
+    }
+
+    await readNdjson(res, (evt) => {
+      if (evt.t === "run") {
+        const model = evt.model || "modelo por defecto del CLI";
+        const who = `${evt.cliName || evt.cliId || "CLI"} · ${model}`;
+        if (label) label.textContent = `${who}${evt.paid ? " · ⚠️ pago" : ""}`;
+        setStatus(`${who}${evt.paid ? " · ⚠️ pago" : ""}`, evt.paid ? "warn" : "on");
+        return;
+      }
+      if (evt.t === "delta") {
+        text += evt.m;
+        el.classList.remove("pending");
+        el.classList.add("streaming");
+        body.textContent = text;
+        scrollChat();
+        return;
+      }
+      if (evt.t === "error") {
+        failed = evt.detail ? `${evt.m}\n\n${evt.detail}` : evt.m;
+        return;
+      }
+      if (evt.t === "log") {
+        // Runtime noise stays out of the transcript, EXCEPT the one line that
+        // says the CLI could not be permission-restricted: that is a fact about
+        // the run, not chatter, and hiding it would make an unfenced runtime
+        // look identical to a fenced one (#2507).
+        if (typeof evt.m === "string" && evt.m.startsWith("⚠️")) {
+          $("chatHint").textContent = evt.m;
+          $("chatHint").title = evt.m;
+        }
+      }
+    });
+  } catch (e) {
+    failed = String(e?.message || e);
+  }
+
+  el.classList.remove("streaming", "pending");
+
+  if (!text.trim()) {
+    el.classList.remove("assistant");
+    el.classList.add("error");
+    if (label) label.textContent = "no hubo respuesta";
+    if (words) words.textContent = "";
+    body.textContent = failed || "La app local no devolvió texto.";
+    setStatus("error", "off");
+  } else {
+    const n = countWords(text);
+    if (words) words.textContent = `${n} palabra${n === 1 ? "" : "s"}`;
+    // A cut-off answer is still worth keeping — but it must not look complete.
+    if (failed) {
+      const note = document.createElement("div");
+      note.className = "chat-note";
+      note.textContent = `⚠️ Respuesta incompleta: ${failed}`;
+      el.append(note);
+      setStatus("respuesta incompleta", "warn");
+    } else {
+      setStatus("respuesta lista", "on");
+    }
+    // Only a real answer joins the transcript: a failed turn must not be fed
+    // back to the model as if it had said it.
+    state.chat.push({ role: "assistant", content: text });
+  }
+
+  setBusy(false);
+  scrollChat();
+}
+
+function resetChat() {
+  state.chat = [];
+  const log = $("chatLog");
+  log.replaceChildren();
+  if (chatEmpty) log.append(chatEmpty);
+  $("chatHint").textContent = "Solo la respuesta. Nada se envía ni se rellena solo.";
+  $("chatHint").title = "";
+  scrollChat();
+  $("chatInput").focus();
+}
+
+// ------------------------------------------------------------------- views
+
+function showView(view) {
+  const form = view !== "chat";
+  $("viewForm").hidden = !form;
+  $("viewChat").hidden = form;
+  $("tabForm").classList.toggle("active", form);
+  $("tabChat").classList.toggle("active", !form);
+  $("tabForm").setAttribute("aria-selected", String(form));
+  $("tabChat").setAttribute("aria-selected", String(!form));
+  if (!form) {
+    scrollChat();
+    updateContextSummary();
+    // Fire and forget: the offer context is a nice-to-have, and the chat must
+    // not wait on a page read (or fail when the tab cannot be read at all).
+    refreshPageContext();
+    $("chatInput").focus();
+  }
+}
+
 // ------------------------------------------------------------------- wiring
 
 function setBusy(busy) {
   state.busy = busy;
-  for (const id of ["analyze", "draft", "fill", "retry", "copy"]) {
+  for (const id of ["analyze", "draft", "fill", "retry", "copy", "chatSend"]) {
     const el = $(id);
     if (!el) continue;
     if (busy) el.dataset.wasDisabled = el.disabled ? "1" : "";
-    el.disabled = busy ? true : el.dataset.wasDisabled !== "1";
+    // Restore what it was: "1" means it was already disabled before the run.
+    // (Comparing with !== here left every button disabled after the first run,
+    // so the panel could only ever do one thing.)
+    el.disabled = busy ? true : el.dataset.wasDisabled === "1";
   }
   if (!busy) {
     $("fill").disabled = state.approved.size === 0;
@@ -588,6 +885,26 @@ $("draft").addEventListener("click", draft);
 $("fill").addEventListener("click", fill);
 $("copy").addEventListener("click", copyAll);
 $("retry").addEventListener("click", () => connect());
+
+$("tabForm").addEventListener("click", () => showView("form"));
+$("tabChat").addEventListener("click", () => showView("chat"));
+$("chatSend").addEventListener("click", sendChat);
+$("chatReset").addEventListener("click", resetChat);
+for (const id of ["chatCompany", "chatRole"]) {
+  $(id).addEventListener("input", (e) => {
+    // A correction is the user's now; the next page refresh must not undo it.
+    e.target.dataset.auto = "0";
+    updateContextSummary();
+  });
+}
+$("chatInput").addEventListener("keydown", (e) => {
+  // Cmd/Ctrl+Enter sends; plain Enter is a newline, because pasted form
+  // questions are multi-line and eating Enter would mangle them.
+  if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+    e.preventDefault();
+    sendChat();
+  }
+});
 
 $("grant").addEventListener("click", () => {
   // Called synchronously, then awaited: the gesture is what opens the dialog.
@@ -632,6 +949,11 @@ $("logToggle").addEventListener("click", () => {
 
 (async function init() {
   await loadSettings();
+
+  // The offer context is read from the tab, not the local app, so it is filled
+  // even when the app is down (and it must never delay the connection check).
+  refreshPageContext();
+
   const ok = await connect({ quiet: true });
   if (!ok) {
     setStatus("sin conexión", "off");

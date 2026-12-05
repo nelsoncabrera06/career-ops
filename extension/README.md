@@ -5,12 +5,20 @@ Panel lateral de Chrome para rellenar la aplicación que tienes abierta, con
 aquél abre su propio Playwright; éste trabaja en la pestaña donde ya estás
 logueado, con tus sesiones, tu 2FA y tus contraseñas guardadas.
 
+Dos pestañas, un mismo motor local:
+
+- **Formulario** — lee los campos de la página y redacta cada respuesta.
+- **Chat** — pega una pregunta del formulario y recibes solo la respuesta, lista
+  para copiar (una cover letter de 250-400 palabras, un «why us?», un follow-up
+  como «hazla más corta»).
+
 ```text
 tu pestaña (formulario real)
    │  content script: lee los campos, escribe los que apruebas
    ▼
 extensión (panel lateral)
-   │  POST /api/apply/extension/answers
+   │  POST /api/apply/extension/answers   ·  formulario
+   │  POST /api/apply/extension/chat      ·  chat
    ▼
 career-ops local  →  tu CLI (claude/codex/opencode/…)
    │  lee cv.md, config/profile.yml, reports/
@@ -34,6 +42,8 @@ respuestas  →  las revisas  →  se escriben  →  TÚ envías
 - **No rellena preguntas legales, de visado, salario o demográficas.** El
   servidor ya las rechaza (`web/src/lib/apply/answer-prompt.mjs`) y el panel las
   deja desmarcadas con la etiqueta *revísalo tú*.
+- **El chat no rellena nada.** Devuelve texto y un botón **copiar**; pegarlo en
+  el formulario es tuyo. Ni siquiera intenta adivinar en qué campo va.
 
 ## Instalación (una vez)
 
@@ -90,6 +100,33 @@ En Chrome:
 
 **Copiar todo** vuelve a poner las respuestas en el portapapeles, por si el ATS
 no coopera.
+
+## Chat (una pregunta, una respuesta)
+
+La pestaña **Chat** es para las preguntas que no quieres delegar al formulario
+entero: pegas la pregunta tal cual la ves en la página y recibes solo la
+respuesta.
+
+1. Pega la pregunta (por ejemplo el texto de un campo *Cover Letter*).
+2. La empresa y el puesto se leen **automáticamente de la pestaña abierta**
+   (schema.org `JobPosting`, `og:site_name`, cabecera del posting). Puedes
+   corregirlos en **Contexto de la oferta**; lo que escribas ahí gana y no se
+   sobrescribe. Si Chrome no deja leer la pestaña, el chat funciona igual con lo
+   que el modelo pueda sacar del título y la URL.
+3. **Enviar** (o ⌘/Ctrl + Enter). La respuesta aparece en streaming, con su
+   conteo de palabras en la cabecera.
+4. **copiar** y pégala en el campo. **Nueva conversación** limpia el hilo.
+
+Es una conversación de verdad: los turnos anteriores viajan con la pregunta, así
+que «hazla más corta» o «tutéala» funcionan. El contrato de la respuesta es
+explícito — nada de preámbulos, encabezados ni markdown, y la longitud que pida
+la pregunta se respeta — porque el texto que copias es el que acaba en el
+formulario.
+
+El chat corre con las mismas reglas que el formulario: lee `cv.md`,
+`config/profile.yml`, `modes/_profile.md`, `article-digest.md` y el reporte de la
+oferta, y no inventa nada que no esté ahí. No rellena campos: la respuesta se
+copia, y pegarla es tuyo.
 
 **Qué NO adjunta.** Solo el campo cuyo label dice CV/résumé/curriculum. Un
 "Cover letter" o un "Portfolio" se quedan para ti: subir el documento

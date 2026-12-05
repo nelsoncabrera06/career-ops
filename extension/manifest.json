@@ -2,8 +2,8 @@
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA5EST3fglh+aylTTmi4YxeG2wKY5F2dVIEonciDeeG7YekawsH5FsIfJUmTb1clpT/xrl2rdpeD+kn6i5u1YEr86fEz0LsXYTL034prRcjM2VOp7p5OynhqyVTezOS973hWhkCmDD6TzPZGH6+wKNo7b7apRl1WRFssxwxQU92iU5tKGemOchGKjt3f9+cBCGBMuR4IYjqOu8w4bRJ3HfyrxosR1nqvw7ZpGRDghfhDfCXhhvZsGk675j4ollrOsAxvV/9eaFdoblxAsefagEK7Mlsdeu7/xa3cNDmyK+YBbI3V/2w45QMqM1d+WRXSyUbKNdVKSmgs/u6bEE+Vv5pQIDAQAB",
   "manifest_version": 3,
   "name": "career-ops — aplicación asistida",
-  "version": "0.1.0",
-  "description": "Lee el formulario de la oferta que tienes abierta, redacta las respuestas con tu propio career-ops local y las rellena solo cuando tú lo apruebas. Nunca envía nada.",
+  "version": "0.2.0",
+  "description": "Lee el formulario de la oferta que tienes abierta o responde una pregunta en el chat con tu propio career-ops local. Nunca envía nada.",
   "minimum_chrome_version": "116",
   "permissions": [
     "activeTab",

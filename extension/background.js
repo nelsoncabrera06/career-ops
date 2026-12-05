@@ -195,6 +195,49 @@ async function preflight() {
   }
 }
 
+/**
+ * Best-effort description of the active tab, for the chat's offer context.
+ *
+ * Never throws and never blocks the chat: no active web tab, or a tab the user
+ * has not granted access to, comes back as `readable: false` with a reason. The
+ * panel shows that as a hint and lets the user type the company/role by hand —
+ * the chat has to work on a page this extension cannot read.
+ */
+async function pageContextFromTab() {
+  const out = { title: "", url: "", company: "", role: "", readable: false, reason: "" };
+
+  let tab;
+  try {
+    tab = await activeTab();
+  } catch (e) {
+    out.reason = String(e?.message || e);
+    return out;
+  }
+  // Without host permission Chrome hides title/url on the tab object, so these
+  // are only the starting point; the page itself is the real source below.
+  out.title = tab.title || "";
+  out.url = tab.url || "";
+
+  try {
+    const frames = await inject(tab.id);
+    for (const frameId of frames) {
+      const res = await ask(tab.id, frameId, { type: "CO_PAGE_CONTEXT" });
+      if (!res?.ok) continue;
+      if (res.title && !out.title) out.title = res.title;
+      if (res.url && !out.url) out.url = res.url;
+      if (res.company && !out.company) out.company = res.company;
+      if (res.role && !out.role) out.role = res.role;
+    }
+    // Injection succeeded: the tab is readable even if it had no job metadata,
+    // and `title`/`url` still give the prompt something to work with.
+    out.readable = true;
+  } catch (e) {
+    out.reason = e?.code || String(e?.message || e);
+  }
+
+  return out;
+}
+
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg?.type === "CO_PREFLIGHT") {
     preflight().then(
@@ -206,6 +249,14 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
   if (msg?.type === "CO_EXTRACT_TAB") {
     extractFromTab().then(
+      (data) => sendResponse({ ok: true, data }),
+      (e) => sendResponse({ ok: false, error: String(e?.message || e), code: e?.code }),
+    );
+    return true;
+  }
+
+  if (msg?.type === "CO_PAGE_CONTEXT_TAB") {
+    pageContextFromTab().then(
       (data) => sendResponse({ ok: true, data }),
       (e) => sendResponse({ ok: false, error: String(e?.message || e), code: e?.code }),
     );
