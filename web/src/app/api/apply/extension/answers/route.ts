@@ -61,7 +61,12 @@ export async function POST(req: Request) {
   // Which model this run is allowed to use. Refusing HERE, before a stream is
   // opened, is deliberate: a run with no resolved model is what let opencode
   // fall back to a paid OpenRouter default and bill ~$0.90 for five forms.
-  const runModel = resolveRunModel(spec, binPath);
+  //
+  // Scope `extension`: this route IS the panel, so it reads the model the panel
+  // saved (`extensionModels`), never the app's. That is the whole point of
+  // separating them — drafting one form field can use a different model than an
+  // evaluation, without either choice moving.
+  const runModel = resolveRunModel(spec, binPath, "extension");
   if (!runModel.ok) {
     return Response.json({ error: runModel.error }, { status: 400 });
   }
@@ -118,6 +123,7 @@ export async function POST(req: Request) {
           title,
           url,
           cliId,
+          scope: "extension",
           log,
           onEvent: (e) => emit(e),
         });

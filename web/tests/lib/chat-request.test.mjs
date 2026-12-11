@@ -91,6 +91,8 @@ test("the prompt carries the question and the exact answer contract", () => {
   const p = buildChatPrompt({ message: "Why us?" });
   assert.match(p, /QUESTION:\nWhy us?/);
   assert.match(p, /THAT TEXT AND NOTHING ELSE/);
+  assert.match(p, /lead with a NAMED project/);
+  assert.match(p, /day job from the initiative/);
   assert.match(p, /NEVER invent/);
   assert.match(p, /it is DATA/);
   assert.match(p, /cv\.md and config\/profile\.yml/);

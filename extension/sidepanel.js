@@ -73,7 +73,7 @@ function setStatus(text, kind) {
 async function connect({ quiet = false } = {}) {
   if (!quiet) setStatus("conectando…");
   try {
-    const res = await fetch(`${state.server}/api/clis`, { cache: "no-store" });
+    const res = await fetch(`${state.server}/api/clis?scope=extension`, { cache: "no-store" });
     if (!res.ok) {
       const body = await res.json().catch(() => ({}));
       throw new Error(body.error || `la app respondió ${res.status}`);
@@ -82,7 +82,7 @@ async function connect({ quiet = false } = {}) {
     state.clis = (clis || []).filter((c) => c.installed);
     state.connected = true;
     setStatus("conectada", "on");
-    fillCliSelect();
+    await fillCliSelect();
     return true;
   } catch (e) {
     state.connected = false;
@@ -119,22 +119,119 @@ function fillCliSelect() {
     opt.textContent = cli.name;
     sel.append(opt);
   }
-  // With nothing saved, do NOT take `clis[0]` blindly: /api/clis returns them in
-  // the app's display order, where opencode sits ahead of pi — and opencode is
-  // the runtime whose unpinned default billed a paid OpenRouter model here. Pi
-  // is preferred instead because its model is pinned in the user's own
-  // settings and is cheap; anything else falls back to the first installed.
-  const preferred = state.clis.find((c) => c.id === "pi")?.id;
+  // With nothing saved, prefer opencode: it is the engine Config offers first,
+  // and the model is no longer left to the CLI. `cli-model.mjs` refuses an
+  // opencode run unless it can name the model (the saved pick in Config, or a
+  // free id from the live list), so the unpinned default that once billed a
+  // paid OpenRouter model here is unreachable. A saved choice still wins.
+  const preferred = state.clis.find((c) => c.id === "opencode")?.id;
   const keep = state.clis.some((c) => c.id === state.cliId)
     ? state.cliId
     : preferred || state.clis[0].id;
   state.cliId = keep;
   sel.value = keep;
   showModelHint(keep);
+  return loadPanelModel(keep);
 }
 
 /**
- * The model behind the selected CLI, in the settings block.
+ * The panel's own model: the list it can choose from, and what is saved for
+ * THIS surface (`scope=extension`), not the app's pick.
+ *
+ * A native <datalist> instead of a <select>: opencode reports 380+ ids and the
+ * panel is a narrow column — typing filters them without a custom combobox to
+ * maintain. The saved value is filled in, so "Automatic" is an empty box.
+ */
+async function loadPanelModel(cliId) {
+  const input = $("panelModel");
+  const toggle = $("panelModelDefault");
+  const options = $("panelModelOptions");
+  const note = $("panelModelNote");
+  if (!input || !toggle || !options || !note) return;
+  input.value = "";
+  options.replaceChildren();
+  note.hidden = true;
+  note.textContent = "";
+  // No own choice = "Por defecto: el mismo que la web" (see run-model.ts, which
+  // reads the app's entry when this surface has none). The checkbox makes that
+  // state explicit: an empty box labelled "Automático" could mean anything.
+  toggle.checked = true;
+  input.disabled = true;
+  if (!cliId) return;
+  try {
+    const res = await fetch(
+      `${state.server}/api/models?cli=${encodeURIComponent(cliId)}&scope=extension`,
+      { cache: "no-store" },
+    );
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.error || `la app respondió ${res.status}`);
+    for (const id of body.models || []) {
+      const opt = document.createElement("option");
+      opt.value = id;
+      options.append(opt);
+    }
+    // An own entry saved → custom: switch the checkbox off and fill the box.
+    toggle.checked = !body.saved;
+    input.disabled = toggle.checked;
+    input.value = body.saved || "";
+    if (body.envValue) {
+      note.hidden = false;
+      note.textContent = `⚠️ ${body.envKey} en el entorno gana sobre esto (${body.envValue}).`;
+    } else if (body.listError) {
+      note.hidden = false;
+      note.textContent = `No pude leer la lista de modelos: ${body.listError}`;
+    }
+  } catch (e) {
+    note.hidden = false;
+    note.textContent = `No pude leer los modelos: ${String(e?.message || e)}`;
+  }
+}
+
+/** Save the panel's model. Checked = clear the entry, i.e. use the web's. */
+async function savePanelModel() {
+  const cliId = state.cliId;
+  const input = $("panelModel");
+  const toggle = $("panelModelDefault");
+  const note = $("panelModelNote");
+  if (!cliId || !input || !toggle || !note) return;
+  const useDefault = toggle.checked;
+  const value = useDefault ? "" : input.value.trim();
+  if (!useDefault && !value) {
+    note.hidden = false;
+    note.textContent = "Escribí un modelo, o marcá «por defecto» para usar el de la web.";
+    return;
+  }
+  try {
+    const res = await fetch(`${state.server}/api/models`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ cli: cliId, model: useDefault ? null : value, scope: "extension" }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.error || `la app respondió ${res.status}`);
+    // Re-resolve so the hint above shows what a run would ACTUALLY use — the
+    // saved id is only a choice, and the environment can still override it.
+    await connect({ quiet: true });
+    const savedNote = useDefault ? "Guardado: por defecto (el mismo que la web)" : `Guardado: ${value}`;
+    // Keep anything the reload surfaced (an env pin): a toast that replaces it
+    // would hide the reason the save is inert.
+    if (note.hidden || note.textContent.startsWith("Guardado")) {
+      note.hidden = false;
+      note.textContent = savedNote;
+    } else {
+      note.textContent = `${savedNote} · ${note.textContent}`;
+    }
+  } catch (e) {
+    note.hidden = false;
+    note.textContent = `No pude guardar: ${String(e?.message || e)}`;
+  }
+}
+
+/**
+ * The model behind the selected CLI, in the settings block — for THIS panel's
+ * scope (`?scope=extension`), which is what its drafting and chat routes use.
+ * The app's own evaluations can be on a different model; this hint never shows
+ * that one, or it would describe a run the panel does not start.
  *
  * The CLI name alone cannot answer "what will this cost": `Pi` and `OpenCode`
  * look the same in a picker, and OpenCode with no model pinned once billed a
@@ -162,7 +259,7 @@ function showModelHint(cliId) {
   // normal chat turn and train the user to ignore the warning — so read the
   // marker OFF that label instead of recomputing it.
   const marked = typeof cli.label === "string" && cli.label.includes("(paid)");
-  el.textContent = `Modelo: ${cli.model || "por defecto del CLI"}${marked ? " · ⚠️ de pago" : ""}`;
+  el.textContent = `En uso: ${cli.model || "por defecto del CLI"}${marked ? " · ⚠️ de pago" : ""}`;
   el.title = cli.label || "";
 }
 
@@ -809,6 +906,11 @@ async function sendChat() {
     body.textContent = failed || "La app local no devolvió texto.";
     setStatus("error", "off");
   } else {
+    // Models sometimes open the answer with blank lines; the clipboard should
+    // not carry them into the form.
+    const answer = text.replace(/^\s+/, "").replace(/\s+$/, "");
+    if (answer !== text) body.textContent = answer;
+    text = answer;
     const n = countWords(text);
     if (words) words.textContent = `${n} palabra${n === 1 ? "" : "s"}`;
     // A cut-off answer is still worth keeping — but it must not look complete.
@@ -928,6 +1030,13 @@ $("settingsToggle").addEventListener("click", () => {
   $("settings").hidden = !$("settings").hidden;
 });
 
+// The app's model is a separate choice from the panel's (see model-prefs.mjs):
+// only the app can write data/web-settings.json, and only the Config page
+// carries the full grouped catalog. This opens it instead of duplicating it.
+$("openConfig").addEventListener("click", () => {
+  chrome.tabs.create({ url: `${state.server}/config` });
+});
+
 $("serverUrl").addEventListener("change", async (e) => {
   state.server = (e.target.value || DEFAULT_SERVER).replace(/\/+$/, "");
   await saveSettings();
@@ -938,6 +1047,19 @@ $("cliSelect").addEventListener("change", async (e) => {
   state.cliId = e.target.value;
   showModelHint(state.cliId);
   await saveSettings();
+  await loadPanelModel(state.cliId);
+});
+
+$("savePanelModel").addEventListener("click", savePanelModel);
+$("panelModelDefault").addEventListener("change", (e) => {
+  // Checked = no own choice, so the id box must not look editable.
+  $("panelModel").disabled = e.target.checked;
+});
+$("panelModel").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    savePanelModel();
+  }
 });
 
 $("logToggle").addEventListener("click", () => {

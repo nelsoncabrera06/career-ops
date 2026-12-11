@@ -199,6 +199,13 @@ textarea:focus {
   border-color: var(--brand);
 }
 
+/* The model id box is disabled while "por defecto" is on: it shows nothing to
+   edit, and a box that looks editable but is not is worse than a greyed one. */
+input:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 textarea {
   resize: vertical;
   min-height: 62px;
@@ -247,6 +254,29 @@ main {
   gap: 8px;
   margin-bottom: 8px;
   color: var(--muted);
+}
+
+/* A label too long for the 92px column: put it above the control instead of
+   wrapping it into three lines (the model id row in the settings block). */
+.row.stacked {
+  grid-template-columns: 1fr;
+  gap: 4px;
+  align-items: stretch;
+}
+
+/* An inline checkbox row ("Por defecto: …"), not the 92px label column. */
+.row .check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.row .check input[type="checkbox"] {
+  width: auto;
+  margin: 0;
+  accent-color: var(--brand);
+  flex: 0 0 auto;
 }
 
 .hint {

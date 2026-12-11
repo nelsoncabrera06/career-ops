@@ -102,6 +102,7 @@ function readProfile(root: string): Record<string, unknown> | null {
  * Draft answers for one form through the answers bank.
  *
  * @param {{fields: DraftField[], title: string, url?: string, cliId?: string,
+ *          scope?: "web" | "extension",
  *          log?: (m: string) => void, onEvent?: (e: DraftEvent) => void}} opts
  */
 export async function draftWithBank({
@@ -109,6 +110,7 @@ export async function draftWithBank({
   title,
   url = "",
   cliId = "",
+  scope = "web",
   log = () => {},
   onEvent = () => {},
 }: {
@@ -116,6 +118,9 @@ export async function draftWithBank({
   title: string;
   url?: string;
   cliId?: string;
+  /** Which surface's saved model to run: the app (`web`) or the Chrome panel
+   *  (`extension`). They are separate choices on purpose — see model-prefs.mjs. */
+  scope?: "web" | "extension";
   log?: (m: string) => void;
   onEvent?: (e: DraftEvent) => void;
 }): Promise<DraftResult> {
@@ -177,7 +182,7 @@ export async function draftWithBank({
     };
   }
   const { spec, binPath } = resolved;
-  const runModel = resolveRunModel(spec, binPath);
+  const runModel = resolveRunModel(spec, binPath, scope);
   if (!runModel.ok) return { ok: false, error: runModel.error };
 
   // Refusing HERE, before any drafting work, is deliberate: a run with no

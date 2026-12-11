@@ -90,7 +90,7 @@ export type RunModel =
  * history of picking a paid provider on its own.
  */
 /**
- * The model Config saved for this CLI (`data/web-settings.json`), or null for
+ * The model Config (or the extension panel) saved for this CLI, or null for
  * "Automatic".
  *
  * Read from DISK on every resolution rather than cached: the Config page writes
@@ -98,18 +98,29 @@ export type RunModel =
  * restart — the "I saved it and nothing changed" report that the engine pick
  * already learned to avoid. It is a small JSON read, paid once per run.
  *
+ * `scope` picks which surface's map is read (`web` for the app, `extension` for
+ * the Chrome panel). They are independent: a panel chat turn can run on a
+ * stronger model than an evaluation without changing either one.
+ *
  * A broken/unreadable data root degrades to null (Automatic) instead of failing
  * every route: the model is a preference, not a precondition.
  */
-export function readSavedModelForCli(cliId: string): string | null {
+export function readSavedModelForCli(cliId: string, scope: "web" | "extension" = "web"): string | null {
   try {
-    return savedModelFor(careerOpsRoot(), cliId);
+    const root = careerOpsRoot();
+    const own = savedModelFor(root, cliId, scope);
+    if (own || scope === "web") return own;
+    // Inheritance, not coupling: until the panel saves a pick of its own it
+    // behaves exactly as it did before the split (one model for both surfaces),
+    // so an existing setup does not silently drop to a free model. The moment
+    // the panel saves its own, that choice wins and the app's stays put.
+    return savedModelFor(root, cliId, "web");
   } catch {
     return null;
   }
 }
 
-export function resolveRunModel(spec: CliSpec, binPath: string): RunModel {
+export function resolveRunModel(spec: CliSpec, binPath: string, scope: "web" | "extension" = "web"): RunModel {
   let freeModels: string[] | null = null;
   let freeListError: string | null = null;
   if (spec.id === "opencode") {
@@ -123,7 +134,7 @@ export function resolveRunModel(spec: CliSpec, binPath: string): RunModel {
     freeModels,
     freeListError,
     piDefaultModel: spec.id === "pi" ? readPiDefaultModel() : null,
-    savedModel: readSavedModelForCli(spec.id),
+    savedModel: readSavedModelForCli(spec.id, scope),
   });
 }
 

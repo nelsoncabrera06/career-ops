@@ -78,6 +78,11 @@ test("the source note says when the environment overrides the saved choice", () 
   assert.equal(saved.override, false);
   assert.match(saved.text, /every run/);
 
+  // The extension scope using the app's pick: "chosen here" would be a lie.
+  const inherited = sourceNote("saved", null, "CAREER_OPS_MODEL_OPENCODE", true);
+  assert.equal(inherited.override, false);
+  assert.match(inherited.text, /Inherited from the app/);
+
   const auto = sourceNote("free-list", null, "CAREER_OPS_MODEL_OPENCODE");
   assert.match(auto.text, /free model/i);
 });

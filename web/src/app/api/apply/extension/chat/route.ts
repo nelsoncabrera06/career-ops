@@ -52,7 +52,11 @@ export async function POST(req: Request) {
   // Refusing HERE, before a stream is opened: a run with no resolved model is
   // what let opencode fall back to a paid default and bill ~$0.90 for five
   // forms. The rule is the same for a chat turn.
-  const runModel = resolveRunModel(spec, binPath);
+  //
+  // Scope `extension`: the panel has its own model (chosen in its settings,
+  // saved to `extensionModels` in data/web-settings.json), so a chat reply can
+  // run on a stronger model than the app's evaluations without changing either.
+  const runModel = resolveRunModel(spec, binPath, "extension");
   if (!runModel.ok) return Response.json({ error: runModel.error }, { status: 400 });
 
   const prompt = buildChatPrompt({ message, history, company, role, title, url, memory: readMemory() });

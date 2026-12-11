@@ -16,9 +16,23 @@
  * so out loud instead of silently looking ignored.
  *
  * Shape (a plain object, forward-compatible by ignoring unknown keys):
- *   { "version": 1, "models": { "opencode": "opencode-go/deepseek-v4.1-flash" } }
+ *   {
+ *     "version": 1,
+ *     "models": { "opencode": "opencode-go/deepseek-v4.1-flash" },
+ *     "extensionModels": { "opencode": "opencode-go/gpt-6-luna" }
+ *   }
  *
- * An absent / empty entry means "Automatic": the policy's own pick.
+ * `models` is the app's own choice — every run Config starts. `extensionModels`
+ * is the Chrome panel's (extension/), kept apart because the two are different
+ * jobs: the panel drafts one short answer or a chat reply, where a stronger
+ * model is sometimes worth it, while an evaluation or a CV is a long run. One
+ * global pick forced both surfaces onto the same model.
+ *
+ * An absent / empty entry for `models` means "Automatic": the policy's own
+ * pick. An absent entry for `extensionModels` means DEFAULT — the panel uses
+ * the app's entry when there is one (run-model.ts applies that inheritance), so
+ * "no pick here" never silently drops a setup to a weaker model, and the
+ * panel's checkbox says exactly that. Saving an entry is what separates the two.
  *
  * Kept free of Next imports (fs/path only) so `node --test` can exercise it.
  */
@@ -28,6 +42,29 @@ import { randomUUID } from "node:crypto";
 
 export const PREFS_FILE_REL = path.join("data", "web-settings.json");
 export const MAX_MODEL_LEN = 120;
+
+/**
+ * The surfaces that can carry their own model for the same CLI.
+ *
+ * `web` is the app itself (evaluations, CVs, the dashboard chat); `extension`
+ * is the Chrome side panel. The ids are the file keys' whole vocabulary, and an
+ * unknown value is refused rather than folded into `web` — a typo must not
+ * overwrite the other surface's choice.
+ */
+export const MODEL_SCOPES = ["web", "extension"];
+export const DEFAULT_MODEL_SCOPE = "web";
+
+/** @param {unknown} raw @returns {"web"|"extension"|null} null when unusable */
+export function normalizeModelScope(raw) {
+  const s = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (!s) return DEFAULT_MODEL_SCOPE;
+  return MODEL_SCOPES.includes(s) ? s : null;
+}
+
+/** The file key holding one scope's `{ cliId: modelId }` map. */
+function prefsKeyFor(scope) {
+  return scope === "extension" ? "extensionModels" : "models";
+}
 
 /** A CLI id as clis.ts spells it (`opencode`, `claude`, `qwen`, …). */
 const CLI_ID_RE = /^[a-z][a-z0-9._-]{0,31}$/;
@@ -70,15 +107,18 @@ export function normalizeCliId(raw) {
 }
 
 /**
- * Every saved choice, by CLI id. Tolerant by design: a hand-edited or truncated
- * file must degrade to "Automatic", never take a run down — an unusable entry is
- * dropped and the rest of the file still applies.
+ * Every saved choice for one scope, by CLI id. Tolerant by design: a
+ * hand-edited or truncated file must degrade to "Automatic", never take a run
+ * down — an unusable entry is dropped and the rest of the file still applies.
  *
  * @param {string} root career-ops data root
+ * @param {"web"|"extension"} [scope] which surface's map to read
  * @returns {Record<string, string>}
  */
-export function readModelPrefs(root) {
-  return prefsFrom(readRawPrefs(root));
+export function readModelPrefs(root, scope = DEFAULT_MODEL_SCOPE) {
+  const resolved = normalizeModelScope(scope);
+  if (!resolved) return {};
+  return prefsFrom(readRawPrefs(root), resolved);
 }
 
 /**
@@ -102,8 +142,8 @@ function readRawPrefs(root) {
 }
 
 /** Valid entries only: an unusable one is dropped, the rest of the file applies. */
-function prefsFrom(parsed) {
-  const models = parsed?.models;
+function prefsFrom(parsed, scope = DEFAULT_MODEL_SCOPE) {
+  const models = parsed?.[prefsKeyFor(scope)];
   if (!models || typeof models !== "object" || Array.isArray(models)) return {};
   const out = {};
   for (const [cliId, value] of Object.entries(models)) {
@@ -114,11 +154,11 @@ function prefsFrom(parsed) {
   return out;
 }
 
-/** The model saved for one CLI, or null for "Automatic". */
-export function savedModelFor(root, rawCliId) {
+/** The model saved for one CLI on one scope, or null for "Automatic". */
+export function savedModelFor(root, rawCliId, scope = DEFAULT_MODEL_SCOPE) {
   const cliId = normalizeCliId(rawCliId);
   if (!cliId) return null;
-  return readModelPrefs(root)[cliId] ?? null;
+  return readModelPrefs(root, scope)[cliId] ?? null;
 }
 
 function atomicWriteJson(file, data) {
@@ -166,7 +206,8 @@ function backupOnce(file) {
 }
 
 /**
- * Save one CLI's model choice, or clear it with `null` / `""` → "Automatic".
+ * Save one CLI's model choice for one scope, or clear it with `null` / `""`
+ * → "Automatic".
  *
  * `allowed` is the catalog the caller could enumerate (opencode's live list).
  * When it is available the id MUST be in it: a typo or a model that rotated out
@@ -174,15 +215,24 @@ function backupOnce(file) {
  * Config, and then failing on the next run with the CLI's own error. CLIs with
  * no list command pass `allowed: null` and get shape validation only.
  *
+ * Saving one scope never touches the other: the app's model and the panel's are
+ * independent choices on purpose (see the header).
+ *
  * @param {string} root career-ops data root
  * @param {unknown} rawCliId
  * @param {unknown} rawModel
  * @param {string[] | null} [allowed]
+ * @param {"web"|"extension"} [rawScope]
  * @returns {Promise<{ ok: true, cliId: string, model: string | null } | { ok: false, error: string }>}
  */
-export function saveModelFor(root, rawCliId, rawModel, allowed = null) {
+export function saveModelFor(root, rawCliId, rawModel, allowed = null, rawScope = DEFAULT_MODEL_SCOPE) {
   const cliId = normalizeCliId(rawCliId);
   if (!cliId) return Promise.resolve({ ok: false, error: "cli must be a CLI id such as 'opencode'" });
+
+  const scope = normalizeModelScope(rawScope);
+  if (!scope) {
+    return Promise.resolve({ ok: false, error: `unknown scope '${String(rawScope)}' (expected ${MODEL_SCOPES.join(" or ")})` });
+  }
 
   const isAutomatic = rawModel === null || rawModel === undefined || rawModel === "";
   if (!isAutomatic) {
@@ -197,7 +247,7 @@ export function saveModelFor(root, rawCliId, rawModel, allowed = null) {
   return serialize(() => {
     const file = prefsPath(root);
     const raw = readRawPrefs(root);
-    const models = prefsFrom(raw);
+    const models = prefsFrom(raw, scope);
 
     if (model === null) {
       if (!(cliId in models)) return { ok: true, cliId, model: null }; // idempotent
@@ -209,8 +259,9 @@ export function saveModelFor(root, rawCliId, rawModel, allowed = null) {
     backupOnce(file);
     // Spread the previous file so keys this version does not know about (a
     // future setting saved by a newer web build sharing the same data root)
-    // survive a save here instead of being silently deleted.
-    atomicWriteJson(file, { ...raw, version: raw.version ?? 1, models });
+    // survive a save here instead of being silently deleted — and so the OTHER
+    // scope's map is carried over untouched.
+    atomicWriteJson(file, { ...raw, version: raw.version ?? 1, [prefsKeyFor(scope)]: models });
     return { ok: true, cliId, model };
   });
 }

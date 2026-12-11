@@ -28,6 +28,29 @@
       <!-- The CLI name alone does not say what a run costs. Filled from
            /api/clis, which resolves it with the same policy the routes use. -->
       <div class="hint" id="modelHint"></div>
+      <!-- The panel's model is its OWN choice (`extensionModels` in
+           data/web-settings.json), not the app's: a chat reply or one form
+           answer can run on a stronger model than an evaluation, and changing
+           one never moves the other. The list is the same catalog Config reads
+           (`/api/models?scope=extension`); typing filters it natively. -->
+      <div class="row stacked">
+        <span>Modelo de la extensión de Chrome</span>
+        <label class="check">
+          <input type="checkbox" id="panelModelDefault" checked />
+          <span>Por defecto: el mismo modelo que la web</span>
+        </label>
+        <input id="panelModel" list="panelModelOptions" spellcheck="false" autocomplete="off" placeholder="opencode-go/…" disabled />
+      </div>
+      <datalist id="panelModelOptions"></datalist>
+      <div class="hint" id="panelModelNote" hidden></div>
+      <div class="hint">
+        Solo para este panel de Chrome: el chat y las respuestas de formularios. Las
+        evaluaciones, CVs y el dashboard de la app usan el modelo de Config, que es otra
+        elección.
+      </div>
+      <button class="ghost" id="savePanelModel">Guardar modelo de la extensión</button>
+      <!-- The app's model is a different choice, edited in Config. -->
+      <button class="ghost" id="openConfig">Editar modelo de la app (Config)</button>
       <div class="hint" id="settingsHint">
         La app local tiene que estar corriendo (<code>cd web &amp;&amp; npm run dev</code>) y su
         <code>.env.local</code> debe incluir el origen de esta extensión. Ver <code>extension/README.md</code>.

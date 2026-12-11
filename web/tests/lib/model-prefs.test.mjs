@@ -16,6 +16,7 @@ import path from "node:path";
 import {
   normalizeCliId,
   normalizeModelId,
+  normalizeModelScope,
   prefsPath,
   readModelPrefs,
   saveModelFor,
@@ -131,4 +132,54 @@ test("keys this version does not know about survive a save", async () => {
   assert.deepEqual(file.futureSetting, { keep: true });
   assert.equal(file.models.opencode, "opencode/beam-free", "another CLI's choice is untouched");
   assert.equal(file.models.claude, "claude-haiku-4-5");
+});
+
+// ── scopes: the app and the Chrome panel choose independently ─────────────
+//
+// The coupling this removes: both surfaces read one `models` map, so picking a
+// stronger model for a chat reply silently changed every evaluation too.
+
+test("each scope keeps its own choice in the same file", async () => {
+  const root = scratch();
+  await saveModelFor(root, "opencode", "opencode-go/deepseek-v4.1-flash");
+  await saveModelFor(root, "opencode", "opencode-go/gpt-6-luna", null, "extension");
+  assert.equal(savedModelFor(root, "opencode"), "opencode-go/deepseek-v4.1-flash", "the app keeps its pick");
+  assert.equal(savedModelFor(root, "opencode", "extension"), "opencode-go/gpt-6-luna", "the panel has its own");
+  const file = JSON.parse(fs.readFileSync(prefsPath(root), "utf8"));
+  assert.deepEqual(file.models, { opencode: "opencode-go/deepseek-v4.1-flash" });
+  assert.deepEqual(file.extensionModels, { opencode: "opencode-go/gpt-6-luna" });
+});
+
+test("clearing the panel's model leaves the app's choice alone", async () => {
+  const root = scratch();
+  await saveModelFor(root, "opencode", "opencode-go/deepseek-v4.1-flash");
+  await saveModelFor(root, "opencode", "opencode-go/gpt-6-luna", null, "extension");
+  assert.deepEqual(await saveModelFor(root, "opencode", null, null, "extension"), { ok: true, cliId: "opencode", model: null });
+  assert.equal(savedModelFor(root, "opencode", "extension"), null, "the panel is back to Automatic");
+  assert.equal(savedModelFor(root, "opencode"), "opencode-go/deepseek-v4.1-flash", "the app is untouched");
+});
+
+test("a scope-less save is still the app's, exactly as before", async () => {
+  const root = scratch();
+  await saveModelFor(root, "opencode", "opencode-go/deepseek-v4.1-flash");
+  const file = JSON.parse(fs.readFileSync(prefsPath(root), "utf8"));
+  assert.deepEqual(Object.keys(file).sort(), ["models", "version"], "no extensionModels key invented");
+  assert.equal(savedModelFor(root, "opencode"), "opencode-go/deepseek-v4.1-flash");
+});
+
+test("an unknown scope is refused, never folded into the app's map", async () => {
+  const root = scratch();
+  const res = await saveModelFor(root, "opencode", "opencode/beam-free", null, "extention");
+  assert.equal(res.ok, false);
+  assert.match(res.error, /unknown scope/);
+  assert.equal(fs.existsSync(prefsPath(root)), false, "a refused save writes nothing");
+  assert.equal(savedModelFor(root, "opencode", "extention"), null, "and an unknown scope reads nothing");
+});
+
+test("scope names normalize, and a blank one is the app's", () => {
+  assert.equal(normalizeModelScope("extension"), "extension");
+  assert.equal(normalizeModelScope(" EXTENSION "), "extension");
+  assert.equal(normalizeModelScope(""), "web");
+  assert.equal(normalizeModelScope(null), "web");
+  assert.equal(normalizeModelScope("sidebar"), null);
 });

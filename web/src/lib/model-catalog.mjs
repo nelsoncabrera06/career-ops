@@ -84,11 +84,15 @@ export function catalogSize(catalog) {
  * @param {string} source plan.source from cli-model.mjs
  * @param {string | null} envValue the env override the server saw, when any
  * @param {string} [envKey] e.g. CAREER_OPS_MODEL_OPENCODE
+ * @param {boolean} [inherited] the extension scope using the app's choice
  * @returns {{ text: string, override: boolean }}
  */
-export function sourceNote(source, envValue, envKey) {
+export function sourceNote(source, envValue, envKey, inherited = false) {
   switch (source) {
     case "saved":
+      if (inherited) {
+        return { text: "Inherited from the app's model choice — save one here to keep the two surfaces separate.", override: false };
+      }
       return { text: "Chosen here — applies to every run this app starts.", override: false };
     case "env":
       return {
