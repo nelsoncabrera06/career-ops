@@ -367,3 +367,5 @@ config/system-overlay.txt
 # Regenerate with `npm run harvest:buildlist`.
 buildlist-*.yml
 buildlist-*.yml.progress.json
+
+.kw.json
