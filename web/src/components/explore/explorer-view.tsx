@@ -95,9 +95,12 @@ export function ExplorerView({
   }, [seed.filters, initFilters, setMode, setAiIntent, discover, loadFresh]);
 
   const inboxUrls = useMemo(() => new Set(inboxSnapshot.map((j) => j.url)), [inboxSnapshot]);
+  // Dismissed/processed jobs (`- [x]` in pipeline.md) must not reappear as
+  // fresh matches after a refresh — the card-level hide is local state only.
+  const doneUrls = useMemo(() => new Set(inboxSnapshot.filter((j) => j.done).map((j) => j.url)), [inboxSnapshot]);
   const enriched: EnrichedOffer[] = useMemo(
     () =>
-      offers.map((o) => {
+      offers.filter((o) => !doneUrls.has(o.url)).map((o) => {
         const inPipeline = inboxUrls.has(o.url);
         const c = norm(o.company);
         const t = norm(o.title);
@@ -108,7 +111,7 @@ export function ExplorerView({
         });
         return { ...o, inPipeline, evaluatedN: ev?.n };
       }),
-    [offers, inboxUrls, appsSnapshot],
+    [offers, inboxUrls, appsSnapshot, doneUrls],
   );
 
   const isAi = mode === "ai";

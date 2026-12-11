@@ -4,9 +4,9 @@
   "private": true,
   "description": "Official web experience for career-ops — local-first.",
   "scripts": {
-    "dev": "next dev",
+    "dev": "node ../career-db.mjs sync && next dev",
     "build": "next build",
-    "start": "next start",
+    "start": "node ../career-db.mjs sync && next start",
     "typecheck": "tsc --noEmit",
     "test": "node --experimental-strip-types --test \"tests/**/*.test.mjs\""
   },

@@ -159,10 +159,28 @@ test("a URL that is only a substring of another row's URL cell does not match", 
   assert.equal(result.text, ["## Pending", "", trap, BETA_SKIPPED, ""].join("\n"));
 });
 
-test("a URL that only appears under Processed does not match as inbox Skip", () => {
+test("a URL already checked under Processed matches Skip idempotently (Explore dismiss)", () => {
+  // Fork: career.db renders every done job under Processed, and Explore offers
+  // long-processed jobs for dismissal. Already-[x] anywhere is a matched
+  // no-op, never a rewrite — undo (done=false) still refuses processed rows.
   const result = applyInboxSkip(FIXTURE, DONE, true);
-  assert.equal(result.ok, false);
-  assert.equal(result.error, "unmatched");
+  assert.equal(result.ok, true);
+  assert.equal(result.matched, 1);
+  assert.equal(result.changed, 0);
+  assert.equal(result.text, FIXTURE);
+  assert.equal(applyInboxSkip(FIXTURE, DONE, false).error, "unmatched");
+});
+
+test("annotated first cells (#069, —) still match their URL cell", () => {
+  const annotated = `- [ ] — | ${BETA} | Beta | geo-blocked`;
+  const withRef = `- [ ] #069 | ${ACME} | Acme | Staff Engineer`;
+  const text = ["## Pending", "", annotated, withRef, ""].join("\n");
+  const skipped = applyInboxSkip(text, BETA, true);
+  assert.equal(skipped.ok, true);
+  assert.equal(linesOf(skipped.text)[2], `- [x] — | ${BETA} | Beta | geo-blocked`);
+  const refSkipped = applyInboxSkip(text, ACME, true);
+  assert.equal(refSkipped.ok, true);
+  assert.equal(linesOf(refSkipped.text)[3], `- [x] #069 | ${ACME} | Acme | Staff Engineer`);
 });
 
 test("setInboxSkip writes the fixture file, then undo restores it", { skip: HAS_LOCK ? false : "pipeline-lock.mjs not resolvable" }, async () => {

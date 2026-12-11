@@ -4,6 +4,8 @@
  *
  * The URL is a matcher, never a filesystem path. Only the checkbox on matching
  * Pending rows changes — company/role and every other line stay byte-identical.
+ * An already-checked row anywhere counts as matched for Skip (idempotent
+ * dismiss of a processed job), but is never itself rewritten.
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -48,7 +50,14 @@ export function postingUrl(raw) {
  * @returns {string | null}
  */
 export function jobUrlFromRest(rest) {
-  return postingUrl(rest.split("|")[0]);
+  // First cell that IS a posting URL. Annotation cells before it (`#069`,
+  // `—`, `#?`) are not URLs and are skipped; a cell merely containing the
+  // target URL as a substring is a valid URL cell that won't equal it.
+  for (const cell of rest.split("|")) {
+    const u = postingUrl(cell);
+    if (u) return u;
+  }
+  return null;
 }
 
 function pendingRange(lines) {
@@ -94,14 +103,23 @@ export function applyInboxSkip(text, url, done) {
   let changed = 0;
 
   for (let i = 0; i < lines.length; i++) {
-    if (!inRange(i, range)) continue;
     const m = lines[i].match(CHECKBOX_LINE);
     if (!m) continue;
     const rest = m[3];
     const jobUrl = jobUrlFromRest(rest);
     if (jobUrl !== parsed) continue;
-    matched += 1;
     const currentlyDone = m[2].toLowerCase() === "x";
+    const inPending = inRange(i, range);
+    if (done && currentlyDone) {
+      // Already skipped/processed: dismissing it again is idempotent success,
+      // wherever the row now sits (Explore can offer long-processed jobs).
+      matched += 1;
+      continue;
+    }
+    // Flips only ever happen on Pending rows: a `[ ]` duplicate archived under
+    // Processed stays untouched, and undo never resurrects processed rows.
+    if (!inPending) continue;
+    matched += 1;
     if (currentlyDone === done) continue;
     lines[i] = `${m[1]}[${want}]${rest}`;
     changed += 1;

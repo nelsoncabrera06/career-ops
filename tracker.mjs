@@ -33,7 +33,11 @@
  * DETECTED at sync time instead of propagating silently.
  *
  * Phase 2 of #918 (DB becomes source of truth, markdown becomes a rendered
- * view) is a separate, explicit per-user opt-in — not implemented here.
+ * view) is implemented in lib/career-db.mjs + career-db.mjs (`npm run db`),
+ * with career.db holding applications + the job queue as one store. This
+ * script remains the Phase 1 derived index over applications.md for its
+ * existing readers; the two DBs are distinct files (applications.db here,
+ * career.db there) and compatible views of the same tracker.
  *
  * Zero new dependencies — uses node:sqlite (built into Node; unflagged from 22.13).
  *

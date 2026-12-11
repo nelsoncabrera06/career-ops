@@ -7,7 +7,8 @@ import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { getCareerOpsRoot } from "../path-resolver.mjs";
+import { getCareerOpsRoot, resolveTrackerPath } from "../path-resolver.mjs";
+import { ensureCareerDb } from "../lib/career-db.mjs";
 import { isWildcardAddress, planNextRun } from "../web/src/lib/bind-host.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -113,6 +114,23 @@ console.log("\x1b[1m\x1b[36m====================================================
 
 // Resolve data root canonically
 const dataRoot = getCareerOpsRoot();
+
+// Same command, DB included: SQLite is a file, so opening it here creates /
+// migrates career.db and reconciles the queue with the tracker — no separate
+// server or init step. Non-fatal: the UI still starts if the store can't open.
+try {
+  const trackerPath = resolveTrackerPath(dataRoot);
+  const { db, stats } = ensureCareerDb({
+    dbPath: process.env.CAREER_OPS_DB || path.join(dataRoot, "data", "career.db"),
+    applicationsPath: trackerPath,
+    pipelinePath: path.join(dataRoot, "data", "pipeline.md"),
+    ledgerPath: path.join(path.dirname(trackerPath), "status-log.tsv"),
+  });
+  db.close();
+  console.log(`✓ career.db ready (${stats.applications} applications, ${stats.pending} pending, ${stats.pruned} pruned from queue)`);
+} catch (err) {
+  console.error(`⚠ career.db init skipped: ${err.message} (run: node career-db.mjs init)`);
+}
 console.log("\x1b[32m✓\x1b[0m Data root resolved: " + dataRoot);
 
 // Plan Next.js run and resolve bind host from CAREER_OPS_WEB_ALLOWED_HOSTS

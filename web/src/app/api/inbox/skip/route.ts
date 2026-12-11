@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import fs from "node:fs";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
 import { careerOpsRoot } from "@/lib/career-ops";
 import { setInboxSkip } from "@/lib/inbox-skip.mjs";
 
@@ -60,6 +61,17 @@ export async function POST(req: Request) {
           ...(code === "busy" ? { headers: { "Retry-After": "5" } } : {}),
         },
       );
+    }
+    // Fold the flip into career.db (fork canonical store) right away, so the
+    // DB and the rendered queue agree without waiting for the next restart.
+    // Absent on an upstream root — there the MD flip above is the whole write.
+    try {
+      const dbScript = path.join(root, "career-db.mjs");
+      if (fs.existsSync(dbScript)) {
+        spawnSync(process.execPath, [dbScript, "sync"], { cwd: root, timeout: 15_000, stdio: "ignore" });
+      }
+    } catch {
+      // The pipeline flip already landed; the next startup sync reconciles.
     }
     return NextResponse.json({ ok: true, done, matched: result.matched, changed: result.changed });
   } catch {

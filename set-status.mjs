@@ -1125,6 +1125,30 @@ if (!undone && statusChanged && newStatus === 'Interview' && !flags.dryRun) {
   });
 }
 
+// ── career.db sync ─────────────────────────────────────────────────
+// career.db is the canonical store (lib/career-db.mjs, Phase 2): fold this
+// status change into it and re-render the pipeline queue, so a job that just
+// got an application leaves the pending queue in the same operation. Never
+// fails the status change (same policy as the hooks above); opt out with
+// CAREER_OPS_NO_CAREER_DB=1.
+let careerDbSync = null;
+if (!flags.dryRun && statusChanged && process.env.CAREER_OPS_NO_CAREER_DB !== '1') {
+  try {
+    const { ensureCareerDb } = await import('./lib/career-db.mjs');
+    const dataDir = dirname(APPS_FILE);
+    const { db, stats } = ensureCareerDb({
+      dbPath: process.env.CAREER_OPS_DB || join(dataDir, 'career.db'),
+      applicationsPath: APPS_FILE,
+      pipelinePath: join(dataDir, 'pipeline.md'),
+      ledgerPath: join(dataDir, 'status-log.tsv'),
+    });
+    db.close();
+    careerDbSync = { pending: stats.pending, pruned: stats.pruned };
+  } catch (e) {
+    console.error(`ℹ️  career.db sync skipped: ${e.message}`);
+  }
+}
+
 // ── report ───────────────────────────────────────────────────────
 
 const result = {
@@ -1148,6 +1172,7 @@ const result = {
   ...(followupSeeded ? { followupSeeded } : {}),
   ...(jdArchiveTriggered ? { jdArchiveTriggered } : {}),
   ...(statusChanged && !flags.dryRun ? { statusLogged } : {}),
+  ...(careerDbSync ? { careerDb: careerDbSync } : {}),
   ...(statusLogRepaired ? { statusLogRepaired } : {}),
   ...(statusLogRepair ? { statusLogRepair } : {}),
   tracker: APPS_FILE,
