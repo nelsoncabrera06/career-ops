@@ -1,4 +1,4 @@
-import { LayoutDashboard, Compass, ListChecks, Send, Radar, BarChart3, FileText, BookOpen, Settings, Bot } from "lucide-react";
+import { LayoutDashboard, Compass, ListChecks, Send, Radar, BarChart3, FileText, BookOpen, Settings, Bot, Mail } from "lucide-react";
 import type { ComponentType, SVGProps } from "react";
 
 // Single source of truth for the app's primary destinations — shared by the
@@ -16,6 +16,7 @@ export const NAV_ITEMS: NavItem[] = [
   { href: "/pipeline", label: "Pipeline", icon: ListChecks },
   { href: "/auto", label: "Auto", icon: Bot, chip: "Fork" },
   { href: "/followups", label: "Follow-ups", icon: Send },
+  { href: "/replies", label: "Mail", icon: Mail },
   // "Portals" = every configured scanning source (job boards + company boards),
   // which is what portals.yml is. Route stays /portals.
   { href: "/portals", label: "Portals", icon: Radar },
