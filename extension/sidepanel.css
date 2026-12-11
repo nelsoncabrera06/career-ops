@@ -179,6 +179,24 @@ button.icon {
   line-height: 1;
 }
 
+/* The header's reconnect button spins while it is probing the local app, so a
+   click that takes a second does not look ignored. */
+button.icon.spinning {
+  animation: spin 0.9s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  button.icon.spinning {
+    animation-duration: 2.4s;
+  }
+}
+
 input,
 select,
 textarea {

@@ -988,6 +988,34 @@ $("fill").addEventListener("click", fill);
 $("copy").addEventListener("click", copyAll);
 $("retry").addEventListener("click", () => connect());
 
+// Header reconnect: the app may be started AFTER this panel was opened (the
+// extension outlives the terminal), and before this the only way to pick it up
+// was closing the whole side panel. Cheap to click, cheap to repeat: the click
+// spins the icon and re-runs the same probe `connect` uses.
+$("reconnect").addEventListener("click", async () => {
+  const btn = $("reconnect");
+  if (btn.dataset.busy === "1") return;
+  btn.dataset.busy = "1";
+  btn.classList.add("spinning");
+  // Quiet: a refresh that lands a second too early must not dump the long
+  // "no pude hablar con…" log and pop the settings open. The dot and the status
+  // line already say what happened; the first load and the ⚙ "Reconectar" still
+  // give the explanation when the user wants it.
+  setStatus("conectando…");
+  try {
+    // The app is typically started AFTER this click and Next needs a few
+    // seconds before it answers, so retry briefly instead of making the user
+    // click again at the right moment. ~15s, then the icon just stops spinning.
+    for (let attempt = 0; attempt < 10; attempt++) {
+      if (await connect({ quiet: true })) return;
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+    }
+  } finally {
+    btn.classList.remove("spinning");
+    delete btn.dataset.busy;
+  }
+});
+
 $("tabForm").addEventListener("click", () => showView("form"));
 $("tabChat").addEventListener("click", () => showView("chat"));
 $("chatSend").addEventListener("click", sendChat);
