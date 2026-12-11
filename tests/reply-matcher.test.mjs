@@ -877,3 +877,62 @@ test('classifyReply - need action vs scheduling', () => {
   assert.equal(scheduleRes.suggestedTrackerUpdate, 'Interview');
 });
 
+
+test('classifyReply - Spanish process closure counts as rejection', () => {
+  const res = classifyReply({
+    subject: 'Re: Spexs - Entrevista grupal virtual - Fullstack & Forward Deployed Engineer',
+    body_snippet: 'Hola nelson! como estas? En esta oportunidad ya cerramos el proceso, quedamos en contacto para proximas busquedas que surgan. Saludos!',
+  });
+  assert.equal(res.type, 'Rejected');
+  assert.equal(res.suggestedTrackerUpdate, 'Rejected');
+  assert.ok(res.evidence.some((e) => e.includes('cerramos el proceso')));
+});
+
+test('classifyReply - Spanish group interview invitation counts as Interview', () => {
+  const res = classifyReply({
+    subject: 'Spexs - Entrevista grupal virtual - Fullstack & Forward Deployed Engineer',
+    body_snippet: 'Hola Nelson, vimos tu CV en el marco de la búsqueda laboral para Spexs y queremos invitarte a participar de una entrevista virtual grupal el jueves 29/10 a las 18:00 hs.',
+  });
+  assert.equal(res.type, 'Interview');
+  assert.equal(res.suggestedTrackerUpdate, 'Interview');
+});
+
+test('classifyReply - Spanish closed-search rejection (SuccessFactors wording)', () => {
+  const res = classifyReply({
+    subject: 'Búsqueda cerrada',
+    body_snippet: 'Te queríamos informar que la posición para la que aplicaste fue cubierta, y aunque no pudimos considerarte en esta oportunidad, esperamos que vuelvas a presentar tu candidatura en el futuro.',
+  });
+  assert.equal(res.type, 'Rejected');
+  assert.equal(res.suggestedTrackerUpdate, 'Rejected');
+  assert.ok(res.evidence.length > 0);
+});
+
+test('classifyReply - regret / not progressing wording (Workday rejection template)', () => {
+  const res = classifyReply({
+    subject: 'Chevron Job Application Update - R000074265 - Release Train Engineer',
+    body_snippet: 'Thank you for your interest in career opportunities with Chevron and for applying to the Release Train Engineer. We regret to inform you that you will not be progressing further in the selection process for this role.',
+  });
+  assert.equal(res.type, 'Rejected');
+  assert.equal(res.suggestedTrackerUpdate, 'Rejected');
+});
+
+test('classifyReply - move forward with another candidate is a rejection', () => {
+  const res = classifyReply({
+    subject: 'Update on your application for Senior Devops Engineer',
+    body_snippet: 'Hi Nelson, Thank you very much for applying for the Senior Devops Engineer opening. We have carefully reviewed your profile and, on this occasion, we have decided to move forward with another candidate whose background is a closer match.',
+  });
+  assert.equal(res.type, 'Rejected');
+  assert.equal(res.suggestedTrackerUpdate, 'Rejected');
+});
+
+test('classifyReply - not move forward / another candidate variants are rejections', () => {
+  for (const body_snippet of [
+    'We will not move forward with your application at this time.',
+    'We are not moving forward with your candidacy for this role.',
+    'After careful consideration, we have chosen to move forward with another candidate.',
+  ]) {
+    const res = classifyReply({ subject: 'Update on your application', body_snippet });
+    assert.equal(res.type, 'Rejected', body_snippet);
+    assert.equal(res.suggestedTrackerUpdate, 'Rejected');
+  }
+});

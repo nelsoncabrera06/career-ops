@@ -755,13 +755,19 @@ export function classifyReply(cand) {
   // 3. Rejected keywords
   const rejectionKeywords = [
     '很遗憾', '暂不匹配', '不合适', '未能进入下一轮', '感谢您的时间', '未通过', '不再考虑', '决定不推进',
-    'unfortunately', 'not a match', 'not matching', 'decided not to proceed', 'will not be moving forward', 'position has been filled', 'role has been closed', 'unable to offer'
+    'unfortunately', 'not a match', 'not matching', 'decided not to proceed', 'will not be moving forward', 'position has been filled', 'role has been closed', 'unable to offer',
+    'regret to inform', 'will not be progressing', 'not be progressing further', 'not progressing further',
+    'move forward with another candidate', 'decided to move forward with another', 'move forward with other candidate',
+    'not move forward', 'not moving forward', 'another candidate',
+    'ya cerramos el proceso', 'cerramos el proceso', 'proceso cerrado', 'hemos cerrado el proceso', 'damos por cerrado',
+    'búsqueda cerrada', 'busqueda cerrada', 'posición cubierta', 'posicion cubierta', 'fue cubierta', 'no pudimos considerarte'
   ];
 
   // 4. Auto-confirmation keywords
   const autoKeywords = [
     '自动回复', '收到您的申请', '申请已收到', '投递成功', '确认收到',
-    'thank you for applying', 'application received', 'received your application', 'auto-confirmation', 'confirmation of application', 'automatic reply'
+    'thank you for applying', 'application received', 'received your application', 'auto-confirmation', 'confirmation of application', 'automatic reply',
+    'your application was sent', 'application was sent to', 'postulaste con éxito', 'tu postulación fue enviada', 'cv ya está en manos de'
   ];
 
   // 5. Need Action keywords
@@ -774,7 +780,8 @@ export function classifyReply(cand) {
   // 6. Interview keywords
   const interviewKeywords = [
     '邀您面试', '邀约面试', '微信小程序面试', 'AI微信小程序', '面试形式', '面试时间', '面试时长', '安排面试', '预约面试', '首轮面试', '视频面试', '电话面试', '现场面试', '面试邀请', '面试流程', '简历通过',
-    'interview invitation', 'schedule an interview', 'scheduling link', 'ai interview', 'video interview', 'phone screen', 'onsite interview', 'final round', 'invite you to interview', 'interview request', 'interview schedule'
+    'interview invitation', 'schedule an interview', 'scheduling link', 'ai interview', 'video interview', 'phone screen', 'onsite interview', 'final round', 'invite you to interview', 'interview request', 'interview schedule',
+    'entrevista virtual grupal', 'invitarte a participar de una entrevista', 'te invitamos a una entrevista', 'invitación a una entrevista', 'entrevista grupal'
   ];
 
   // 7. Responded keywords

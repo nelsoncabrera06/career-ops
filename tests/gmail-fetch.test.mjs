@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { rmSync } from './helpers.mjs';
 import {
-  buildCompanyQueries, buildQuery, existingCandidateIds, htmlToText,
+  buildCompanyQueries, buildQuery, existingCandidateIds, gmailGetWithRetry, htmlToText,
   messageToCandidate, parseEnvFile, readState, selectNew, writeState,
 } from '../gmail-fetch.mjs';
 import { buildAuthUrl, REDIRECT_URI, SCOPE, upsertEnvText } from '../gmail-auth.mjs';
@@ -114,6 +114,20 @@ test('buildCompanyQueries batches companies and excludes own sent mail', () => {
   assert.match(qs[0], /"Acme"/);
   assert.match(qs[0], /-from:me newer_than:90d/);
   assert.match(qs[1], /"Beta Co"/);
+});
+
+test('gmailGetWithRetry rides out a transient quota 403 and returns the payload', async () => {
+  let calls = 0;
+  const fakeFetch = async () => {
+    calls += 1;
+    if (calls === 1) {
+      return { ok: false, status: 403, text: async () => 'Quota exceeded for quota metric Total Query Cost per minute' };
+    }
+    return { ok: true, status: 200, json: async () => ({ messages: [{ id: 'x' }] }) };
+  };
+  const out = await gmailGetWithRetry('/messages?q=x', 'token', fakeFetch);
+  assert.equal(calls, 2);
+  assert.deepEqual(out, { messages: [{ id: 'x' }] });
 });
 
 test('auth URL asks for read-only scope and offline access (refresh token)', () => {

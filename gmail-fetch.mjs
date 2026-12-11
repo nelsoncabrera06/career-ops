@@ -168,13 +168,35 @@ async function exchangeRefreshToken({ clientId, clientSecret, refreshToken }, fe
   return data.access_token;
 }
 
-async function gmailGet(pathAndQuery, accessToken, fetchImpl = fetch) {
-  const res = await fetchImpl(`${GMAIL_API}${pathAndQuery}`, {
-    headers: { Authorization: `Bearer ${accessToken}` },
-  });
-  if (!res.ok) throw new Error(`Gmail API ${pathAndQuery} failed (${res.status}): ${(await res.text()).slice(0, 200)}`);
-  return res.json();
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Gmail enforces a per-user per-minute quota ("Total Query Cost"): a burst of
+ * message reads trips a transient 403. Retry with backoff instead of failing
+ * the whole run — reads are idempotent and the cursor only advances on success.
+ */
+export async function gmailGetWithRetry(pathAndQuery, accessToken, fetchImpl = fetch) {
+  const delays = [2_000, 5_000, 15_000];
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      const res = await fetchImpl(`${GMAIL_API}${pathAndQuery}`, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      if (res.ok) return res.json();
+      const body = (await res.text()).slice(0, 200);
+      const quota = res.status === 403 && /quota/i.test(body);
+      if (!quota || attempt >= delays.length) {
+        throw new Error(`Gmail API ${pathAndQuery} failed (${res.status}): ${body}`);
+      }
+      await sleep(delays[attempt]);
+    } catch (err) {
+      if (attempt >= delays.length || !/failed \(403\)/.test(String(err.message))) throw err;
+      await sleep(delays[attempt]);
+    }
+  }
 }
+
+const gmailGet = gmailGetWithRetry;
 
 const flag = (args, name) => {
   const i = args.indexOf(name);
@@ -198,7 +220,7 @@ async function main() {
 
   const label = flag(args, '--label') || env.GMAIL_REPLY_LABEL || 'Career';
   const daysBack = flag(args, '--days') || env.GMAIL_DAYS_BACK || 14;
-  const limit = Number.parseInt(flag(args, '--limit') || '50', 10);
+  const limit = Number.parseInt(flag(args, '--limit') || (args.includes('--from-tracker') ? '25' : '50'), 10);
   const dryRun = args.includes('--dry-run');
   const root = getCareerOpsRoot();
   const statePath = join(root, 'data', 'gmail-replies-state.json');
@@ -207,7 +229,15 @@ async function main() {
   const accessToken = await exchangeRefreshToken({ clientId, clientSecret, refreshToken });
   let ids = [];
   let queryDesc = `label=${label} days=${daysBack}`;
-  if (args.includes('--from-tracker')) {
+  const companyFlag = flag(args, '--company');
+  if (companyFlag) {
+    // Single-company lookup (the follow-ups UI button): one cheap query
+    // instead of sweeping every open application into the quota.
+    const [q] = buildCompanyQueries([companyFlag], { daysBack: flag(args, '--days') || 365 });
+    queryDesc = `company="${companyFlag}"`;
+    const list = await gmailGet(`/messages?q=${encodeURIComponent(q)}&maxResults=${Math.min(limit, 10)}`, accessToken);
+    ids = (list.messages || []).map((m) => m.id);
+  } else if (args.includes('--from-tracker')) {
     // No label needed: search by the companies with open applications.
     const { readFileSync: readSync } = await import('node:fs');
     const { parseApplicationsMd } = await import('./lib/career-db.mjs');
@@ -237,6 +267,9 @@ async function main() {
   for (const id of newIds) {
     const msg = await gmailGet(`/messages/${id}?format=full`, accessToken);
     fresh.push(messageToCandidate(msg));
+    // Gentle pacing: bursty full-message reads are what trips Gmail's
+    // per-user per-minute quota (the retry above is the backstop).
+    await sleep(150);
   }
 
   if (args.includes('--json')) {

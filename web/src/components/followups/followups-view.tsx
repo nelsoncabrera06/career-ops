@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { CalendarClock, ChevronDown, ChevronRight, Loader2, Pin, Search, Trash2 } from "lucide-react";
+import { CalendarClock, ChevronDown, ChevronRight, Loader2, Mail, Pin, Search, Trash2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { CompanyLogo } from "@/components/company-logo";
 import { LogDialog } from "@/components/followups/log-dialog";
@@ -281,6 +281,7 @@ export function FollowupsView() {
                   onLog={() => setDialogFor(e)}
                   onPin={() => setPinFor(e)}
                   onRemove={removeLogged}
+                  onChanged={refetch}
                 />
               ))}
             </tbody>
@@ -334,6 +335,7 @@ function FollowupRow({
   onLog,
   onPin,
   onRemove,
+  onChanged,
 }: {
   entry: CadenceEntry;
   expanded: boolean;
@@ -341,6 +343,7 @@ function FollowupRow({
   onLog: () => void;
   onPin: () => void;
   onRemove: (num: number) => void;
+  onChanged: () => void;
 }) {
   const statusLabel = e.status.charAt(0).toUpperCase() + e.status.slice(1);
   const Chevron = expanded ? ChevronDown : ChevronRight;
@@ -431,7 +434,7 @@ function FollowupRow({
       {expanded && (
         <tr className="bg-surface/30">
           <td colSpan={COLUMNS.length + 2} className="px-4 py-3">
-            <HistoryPanel entry={e} onRemove={onRemove} />
+            <HistoryPanel entry={e} onRemove={onRemove} onChanged={onChanged} />
           </td>
         </tr>
       )}
@@ -439,7 +442,7 @@ function FollowupRow({
   );
 }
 
-function HistoryPanel({ entry: e, onRemove }: { entry: CadenceEntry; onRemove: (num: number) => void }) {
+function HistoryPanel({ entry: e, onRemove, onChanged }: { entry: CadenceEntry; onRemove: (num: number) => void; onChanged: () => void }) {
   // Tolerate an older core engine (CAREER_OPS_ROOT can point at a separate
   // checkout whose followup-cadence.mjs predates the per-entry followups[]).
   const history = e.followups ?? [];
@@ -487,6 +490,128 @@ function HistoryPanel({ entry: e, onRemove }: { entry: CadenceEntry; onRemove: (
           ))}
         </p>
       )}
+      <GmailSearchPanel entry={e} onChanged={onChanged} />
+    </div>
+  );
+}
+
+type GmailDigestItem = {
+  message_id: string;
+  from: string;
+  subject: string;
+  received_at: string | null;
+  type: string;
+  evidence: string[];
+  suggested: string;
+  snippet: string;
+  matches: { num: number; company: string; role: string; status: string }[];
+};
+
+/**
+ * Targeted, on-demand Gmail lookup for THIS application (one cheap query,
+ * not a sweep): finds employer mail mentioning the company, classifies it
+ * with the core reply digest, and offers a one-click status confirmation
+ * through /api/status (set-status.mjs) when the evidence supports it.
+ */
+function GmailSearchPanel({ entry: e, onChanged }: { entry: CadenceEntry; onChanged: () => void }) {
+  const [state, setState] = useState<"idle" | "loading" | "done" | "error">("idle");
+  const [items, setItems] = useState<GmailDigestItem[]>([]);
+  const [error, setError] = useState("");
+  const [appliedTo, setAppliedTo] = useState<string | null>(null);
+
+  const search = async () => {
+    setState("loading");
+    setError("");
+    try {
+      const res = await fetch("/api/replies", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "search-company", company: e.company }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Gmail search failed.");
+      // The API already scopes search-company results to this company using
+      // the full mail text (the digest snippet is truncated — the company
+      // name can sit deep in the body, past any client-side filter).
+      setItems((data.items ?? []) as GmailDigestItem[]);
+      setState("done");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Gmail search failed.");
+      setState("error");
+    }
+  };
+
+  const confirm = async (item: GmailDigestItem) => {
+    setError("");
+    try {
+      const res = await fetch("/api/status", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ n: e.num, status: item.suggested }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Couldn't update the tracker.");
+      setAppliedTo(item.suggested);
+      onChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Couldn't update the tracker.");
+    }
+  };
+
+  if (state === "idle") {
+    return (
+      <p className="pt-1">
+        <button
+          type="button"
+          onClick={search}
+          className="inline-flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1.5 text-xs font-medium text-muted transition-colors hover:bg-brand-soft hover:text-brand"
+        >
+          <Mail className="size-3.5" /> Buscar en Gmail
+        </button>
+        <span className="ml-2 text-xs text-faint">read-only, solo esta empresa</span>
+      </p>
+    );
+  }
+
+  return (
+    <div className="space-y-2 pt-2">
+      <p className="flex items-center gap-2 text-xs font-medium text-muted">
+        <Mail className="size-3.5" /> Gmail — {e.company}
+        {state === "loading" && <Loader2 className="size-3.5 animate-spin" />}
+        {state === "done" && items.length === 0 && <span className="font-normal text-faint">sin respuestas de esta empresa en el último año</span>}
+      </p>
+      {state === "error" && <p className="text-xs text-red-500">{error}</p>}
+      {items.map((item) => {
+        const mine = item.matches.find((m) => m.num === e.num);
+        const actionable = mine && !["none", "Needs Review"].includes(item.suggested) && mine.status !== item.suggested;
+        return (
+          <div key={item.message_id} className="rounded-lg border border-border bg-surface/40 px-3 py-2.5">
+            <p className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-xs">
+              <Badge tone="muted">{item.type}</Badge>
+              {item.received_at && <span className="text-faint">{item.received_at.slice(0, 10)}</span>}
+              <span className="text-muted">{item.from}</span>
+            </p>
+            <p className="mt-1 text-sm text-foreground">{item.subject}</p>
+            {item.evidence.length > 0 && (
+              <blockquote className="mt-1 border-l-2 border-brand/50 pl-3 text-xs italic text-muted">
+                “{item.evidence.join("; ")}”
+              </blockquote>
+            )}
+            <p className="mt-1 line-clamp-2 text-xs text-faint">{item.snippet}</p>
+            {actionable && (
+              <button
+                type="button"
+                disabled={appliedTo === item.suggested}
+                onClick={() => confirm(item)}
+                className="mt-2 rounded-md bg-brand px-2.5 py-1.5 text-xs font-medium text-white transition hover:opacity-90 disabled:opacity-50"
+              >
+                {appliedTo === item.suggested ? `Marcado ${item.suggested}` : `Confirmar: marcar ${item.suggested}`}
+              </button>
+            )}
+            {error && state === "done" && <p className="mt-1 text-xs text-red-500">{error}</p>}
+          </div>
+        );
+      })}
     </div>
   );
 }
