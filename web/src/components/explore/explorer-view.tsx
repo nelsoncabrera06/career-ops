@@ -7,6 +7,7 @@ import { cn } from "@/lib/cn";
 import { instrumentSerif } from "@/lib/fonts";
 import type { Application, InboxJob } from "@/lib/career-ops";
 import { normalizeTextKey } from "@/lib/core/normalize-text-key.mjs";
+import { isOfferExcluded, makeExclusionIndex } from "@/lib/explore-exclusions.mjs";
 import { paramsToFilters, paramsToAi, type ExploreFilters, type PortalBoard } from "@/lib/explore";
 import { FilterBuilder } from "./filter-builder";
 import { DiscoveringState } from "./discovering-state";
@@ -33,6 +34,7 @@ export function ExplorerView({
   portalBoards = [],
   inboxSnapshot,
   appsSnapshot,
+  excludedSnapshot,
   rootExists,
 }: {
   seed: { filters: ExploreFilters; seededFrom: string[] };
@@ -40,6 +42,8 @@ export function ExplorerView({
   portalBoards?: PortalBoard[];
   inboxSnapshot: InboxJob[];
   appsSnapshot: Application[];
+  /** Canonical excluded postings from career.db + tracker/pipeline views. */
+  excludedSnapshot?: { urlKeys: string[]; companyRoleKeys: string[] };
   rootExists: boolean;
 }) {
   const { filters, setFilters, initFilters, phase, running, offers, discover, loadFresh, status, error, scannerMissing, portalsOnly, mode, setMode, aiIntent, setAiIntent, discoverAI, companiesScanned, companiesAvailable, capHit, droppedNoDate, partial } = useExplore();
@@ -98,20 +102,27 @@ export function ExplorerView({
   // Dismissed/processed jobs (`- [x]` in pipeline.md) must not reappear as
   // fresh matches after a refresh — the card-level hide is local state only.
   const doneUrls = useMemo(() => new Set(inboxSnapshot.filter((j) => j.done).map((j) => j.url)), [inboxSnapshot]);
+  // Canonical exclusions: applied/evaluated tracker rows, done/discarded jobs,
+  // and tombstones for deleted tracker rows. Matching uses normalized URL AND
+  // company+role keys so URL params or title suffixes don't resurrect an offer
+  // (including stale offers restored from sessionStorage).
+  const excluded = useMemo(() => makeExclusionIndex(excludedSnapshot), [excludedSnapshot]);
   const enriched: EnrichedOffer[] = useMemo(
     () =>
-      offers.filter((o) => !doneUrls.has(o.url)).map((o) => {
-        const inPipeline = inboxUrls.has(o.url);
-        const c = norm(o.company);
-        const t = norm(o.title);
-        const ev = appsSnapshot.find((a) => {
-          if (norm(a.company) !== c) return false;
-          const ar = norm(a.role);
-          return ar.length > 3 && (t.includes(ar) || ar.includes(t.split(" ").slice(0, 3).join(" ")));
-        });
-        return { ...o, inPipeline, evaluatedN: ev?.n };
-      }),
-    [offers, inboxUrls, appsSnapshot, doneUrls],
+      offers
+        .filter((o) => !doneUrls.has(o.url) && !isOfferExcluded(o, excluded))
+        .map((o) => {
+          const inPipeline = inboxUrls.has(o.url);
+          const c = norm(o.company);
+          const t = norm(o.title);
+          const ev = appsSnapshot.find((a) => {
+            if (norm(a.company) !== c) return false;
+            const ar = norm(a.role);
+            return ar.length > 3 && (t.includes(ar) || ar.includes(t.split(" ").slice(0, 3).join(" ")));
+          });
+          return { ...o, inPipeline, evaluatedN: ev?.n };
+        }),
+    [offers, inboxUrls, appsSnapshot, doneUrls, excluded],
   );
 
   const isAi = mode === "ai";

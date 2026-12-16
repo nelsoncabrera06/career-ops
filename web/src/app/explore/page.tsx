@@ -4,6 +4,7 @@ import { seedExploreFilters } from "@/lib/core/portals";
 import { configuredBoards } from "@/lib/core/portals-scan";
 import { readSourcesReport } from "@/lib/sources";
 import { readInbox, readApplications, careerOpsRoot } from "@/lib/career-ops";
+import { readExploreExclusions } from "@/lib/core/explore-known";
 import { DEFAULT_FILTERS, type PortalBoard } from "@/lib/explore";
 
 // Read live data at request time so a bare checkout (or `next build` with no
@@ -45,12 +46,17 @@ export default async function ExplorePage() {
   } catch {
     /* ignore */
   }
+  const inboxSnapshot = readInbox();
+  const appsSnapshot = readApplications();
+  const excludedSnapshot = readExploreExclusions(appsSnapshot, inboxSnapshot);
+
   return (
     <ExplorerView
       seed={seed}
       portalBoards={portalBoards}
-      inboxSnapshot={readInbox()}
-      appsSnapshot={readApplications()}
+      inboxSnapshot={inboxSnapshot}
+      appsSnapshot={appsSnapshot}
+      excludedSnapshot={excludedSnapshot}
       rootExists={rootExists}
     />
   );

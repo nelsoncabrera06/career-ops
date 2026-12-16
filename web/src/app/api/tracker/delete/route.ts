@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { careerOpsRoot, rootScript, trackerCanDelete } from "@/lib/career-ops";
 import { isTrackerWriting } from "@/lib/core/run-registry";
+import { syncCareerDb } from "@/lib/core/career-db-sync";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -98,6 +99,9 @@ export async function POST(req: Request) {
         { status: notFound ? 404 : 400 },
       );
     }
+    // Fold the removal into career.db: drop the stale application row and keep
+    // a suppression tombstone so Explore/Fresh don't resurrect this posting.
+    if (!dryRun) syncCareerDb(careerOpsRoot());
     return Response.json({ ok: true, dryRun, orphanReport: parseOrphan(result.err) });
   } finally {
     if (!dryRun) deleting = false;

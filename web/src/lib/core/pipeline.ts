@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { careerOpsRoot, rootScript } from "@/lib/career-ops";
+import { syncCareerDb } from "./career-db-sync";
 import type { DiscoveredOffer } from "./scan";
 
 /**
@@ -77,6 +78,9 @@ process.stdin.on("end", async () => {
     child.on("close", () => {
       try {
         const parsed = JSON.parse(out.trim() || "{}") as AddResult;
+        // The canonical scan writer edits pipeline.md/scan-history; fold the new
+        // pending rows into career.db right away so queue/Explore views agree.
+        if ((parsed.added ?? 0) > 0) syncCareerDb(careerOpsRoot());
         resolve({ added: parsed.added ?? 0, error: parsed.error });
       } catch {
         resolve({ added: 0, error: err.trim().slice(0, 200) || "writer returned no result" });

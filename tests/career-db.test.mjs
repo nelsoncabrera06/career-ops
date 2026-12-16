@@ -94,6 +94,29 @@ test('setApplicationStatus writes app + event + queue in one go and renders', SQ
   db.close();
 });
 
+test('syncFromLegacy drops applications removed from the tracker and records a suppression tombstone', SQLITE, (t) => {
+  const p = sandbox(t);
+  const db = openCareerDb(p.dbPath);
+  syncFromLegacy(db, { mdText: TRACKER, pipelineText: PIPELINE, ledgerText: '' });
+  const trimmed = TRACKER.split('\n').filter((line) => !line.startsWith('| 2 |')).join('\n');
+  const stats = syncFromLegacy(db, { mdText: trimmed, pipelineText: PIPELINE, ledgerText: '' });
+  assert.equal(stats.applications, 1);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM applications').get().n, 1);
+  const suppressed = db.prepare('SELECT * FROM suppressed_offers').all();
+  assert.equal(suppressed.length, 1);
+  assert.match(suppressed[0].url_key, /beta\/2/);
+  assert.match(suppressed[0].company_role_key, /^beta\|analyst$/);
+  assert.equal(suppressed[0].reason, 'tracker-deleted');
+  // Idempotent: a second sync must not duplicate the tombstone.
+  syncFromLegacy(db, { mdText: trimmed, pipelineText: PIPELINE, ledgerText: '' });
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM suppressed_offers').get().n, 1);
+  // A missing view (empty mdText) must never wipe existing applications.
+  const missing = syncFromLegacy(db, { mdText: '', pipelineText: PIPELINE, ledgerText: '' });
+  assert.equal(missing.applications, 1);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM applications').get().n, 1);
+  db.close();
+});
+
 test('ensureCareerDb creates the DB from nothing and renders the pruned queue view', SQLITE, (t) => {
   const p = sandbox(t);
   mkdirSync(join(p.dbPath, '..'), { recursive: true });

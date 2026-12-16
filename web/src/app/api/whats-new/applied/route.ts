@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import { careerOpsRoot, readApplications, rootScript } from "@/lib/career-ops";
+import { syncCareerDb } from "@/lib/core/career-db-sync";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -94,6 +95,9 @@ export async function POST(req: Request) {
     const fields = [num, date, company, role, "Applied", "N/A", "❌", "—", "Applied manually from Fresh matches; not evaluated", url];
     fs.writeFileSync(addition, `${headers.join("\t")}\n${fields.join("\t")}\n`, { flag: "wx", encoding: "utf8" });
     await run(mergeScript, [], codeRoot, env);
+    // Fold the new tracker row into career.db immediately so Explore/Fresh
+    // exclusions don't wait for the next startup sync.
+    syncCareerDb(root);
 
     const saved = readApplications().find((app) => postingLink(app) && samePosting(postingLink(app), url));
     if (!saved) throw new Error("the tracker merge completed without a matching application row");

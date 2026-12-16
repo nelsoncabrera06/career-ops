@@ -95,8 +95,11 @@ export function useExplore(): ExploreCtx {
 // tokens). Persist the SETTLED result set per-tab so a reload or a mode toggle never
 // throws the work away (disc#5 — "came back to explore, work is lost").
 const RESULTS_KEY = "career-ops:explore-results";
+const RESULTS_TTL_MS = 24 * 60 * 60 * 1000;
 type ResultSnapshot = {
   v: number;
+  /** epoch ms when the settled results were saved; stale snapshots are dropped */
+  savedAt?: number;
   mode: ExploreMode;
   phase: Phase;
   offers: DiscoveredOffer[];
@@ -553,7 +556,13 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
     } catch {
       snap = null;
     }
-    if (!snap || snap.v !== 1 || !Array.isArray(snap.offers)) return;
+    if (!snap || snap.v !== 2 || !Array.isArray(snap.offers)) return;
+    // Offers cached across days go stale (applied/dismissed/deleted elsewhere)
+    // and are not canonical state — expire them instead of resurrecting them.
+    if (typeof snap.savedAt !== "number" || Date.now() - snap.savedAt > RESULTS_TTL_MS) {
+      try { sessionStorage.removeItem(RESULTS_KEY); } catch { /* ignore */ }
+      return;
+    }
     setModeState(snap.mode === "ai" ? "ai" : "scan");
     setOffers(snap.offers);
     setMatchCount(typeof snap.matchCount === "number" ? snap.matchCount : snap.offers.length);
@@ -582,7 +591,7 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
     if (!SETTLED.has(phase)) return;
     try {
       const snap: ResultSnapshot = {
-        v: 1, mode, phase, offers, matchCount, companiesScanned, companiesAvailable, capHit, droppedNoDate, sources,
+        v: 2, savedAt: Date.now(), mode, phase, offers, matchCount, companiesScanned, companiesAvailable, capHit, droppedNoDate, sources,
         partial, status, error, scannerMissing, portalsOnly, added: [...added], aiTrace, aiCost, aiIntent,
       };
       sessionStorage.setItem(RESULTS_KEY, JSON.stringify(snap));
